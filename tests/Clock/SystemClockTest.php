@@ -7,8 +7,8 @@ namespace Phrame\Core\Tests\Clock;
 use DateTimeImmutable;
 use DateTimeZone;
 use Phrame\Core\Clock\SystemClock;
-use Phrame\Core\Contract\ClockInterface;
 use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
 
 final class SystemClockTest extends TestCase
 {
@@ -20,6 +20,7 @@ final class SystemClockTest extends TestCase
         $after = new DateTimeImmutable();
 
         self::assertInstanceOf(ClockInterface::class, $clock);
+        self::assertInstanceOf(DateTimeImmutable::class, $now);
         self::assertGreaterThanOrEqual($before->getTimestamp(), $now->getTimestamp());
         self::assertLessThanOrEqual($after->getTimestamp(), $now->getTimestamp());
     }

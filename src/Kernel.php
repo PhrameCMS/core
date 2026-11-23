@@ -9,7 +9,6 @@ use Phrame\Core\Audit\NullAuditLogger;
 use Phrame\Core\Clock\SystemClock;
 use Phrame\Core\Container\ContainerBuilder;
 use Phrame\Core\Contract\AuditLoggerInterface;
-use Phrame\Core\Contract\ClockInterface;
 use Phrame\Core\Contract\IdempotencyStoreInterface;
 use Phrame\Core\Contract\ModuleInterface;
 use Phrame\Core\Contract\OperationInterface;
@@ -25,6 +24,7 @@ use Phrame\Core\Operation\OperationBus;
 use Phrame\Core\Operation\OperationRegistry;
 use Phrame\Core\Schema\JsonSchemaValidator;
 use Phrame\Core\Security\AllowAllPolicyEnforcer;
+use Psr\Clock\ClockInterface;
 
 final class Kernel
 {
@@ -51,7 +51,7 @@ final class Kernel
 
     /**
      * Boots the kernel idempotently using a two-phase lifecycle:
-     * 1. Registers core services (`Kernel`, `ClockInterface`, `SchemaValidatorInterface`,
+     * 1. Registers core services (`Kernel`, `\Psr\Clock\ClockInterface`, `SchemaValidatorInterface`,
      *    `IdempotencyStoreInterface`, `AuditLoggerInterface`, conditional dev-only
      *    `PolicyEnforcerInterface` when `phramecms/user` is not installed, `OperationRegistry`
      *    auto-discovering `phrame.operation`-tagged services, and `OperationBus`) and invokes

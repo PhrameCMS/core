@@ -7,7 +7,6 @@ namespace Phrame\Core\Operation;
 use Phrame\Core\Audit\AuditRecord;
 use Phrame\Core\Clock\SystemClock;
 use Phrame\Core\Contract\AuditLoggerInterface;
-use Phrame\Core\Contract\ClockInterface;
 use Phrame\Core\Contract\IdempotencyStoreInterface;
 use Phrame\Core\Contract\PolicyEnforcerInterface;
 use Phrame\Core\Contract\SchemaValidatorInterface;
@@ -16,6 +15,7 @@ use Phrame\Core\Exception\OperationNotFoundException;
 use Phrame\Core\Exception\ValidationException;
 use Phrame\Core\Schema\ValidationError;
 use Phrame\Core\Schema\ValidationResult;
+use Psr\Clock\ClockInterface;
 use Throwable;
 
 final readonly class OperationBus

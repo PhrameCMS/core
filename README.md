@@ -12,7 +12,7 @@ The tiny micro-kernel of **PhrameCMS** — an AI-first, API-native, modular PHP 
 - **AI-First Operation Pipeline & Contracts**:
   - `OperationInterface` with self-describing JSON Schema for inputs/outputs, required permissions, `mutatesState`, and `supportsDryRun`.
   - Centralized `OperationBus` enforcing Actor/Policy authorization, strict JSON Schema validation, optional `idempotency_key` deduplication, dry-run previewing, and immutable audit emission.
-- **Kernel Contracts**: `ActorInterface` (`human` vs `agent`), `PolicyEnforcerInterface`, `AuditLoggerInterface`, `SchemaValidatorInterface`, `ClockInterface`.
+- **Kernel Contracts**: `ActorInterface` (`human` vs `agent`), `PolicyEnforcerInterface`, `AuditLoggerInterface`, `SchemaValidatorInterface`, and PSR-20 `\Psr\Clock\ClockInterface` (`SystemClock`).
 
 ## Explicitly Out of Scope
 
@@ -24,7 +24,7 @@ The tiny micro-kernel of **PhrameCMS** — an AI-first, API-native, modular PHP 
 ## Dependencies
 
 - PHP `^8.5`
-- `psr/container`, `psr/event-dispatcher`, `psr/log`
+- `psr/clock`, `psr/container`, `psr/event-dispatcher`, `psr/log`
 
 ## Ecosystem
 

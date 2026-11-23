@@ -8,7 +8,7 @@
 - Deterministic topological module loader (`ModuleInterface`, `Kernel`)
 - PSR-14 Event & Alter Bus
 - AI-first Operation Pipeline (`OperationInterface`, `OperationBus`, `ExecutionContext`, `OperationResult`)
-- Kernel contracts (`ActorInterface`, `PolicyEnforcerInterface`, `AuditLoggerInterface`, `SchemaValidatorInterface`, `ClockInterface`)
+- Kernel contracts (`ActorInterface`, `PolicyEnforcerInterface`, `AuditLoggerInterface`, `SchemaValidatorInterface`, plus PSR-20 `\Psr\Clock\ClockInterface` via `SystemClock`)
 
 ## Strict Boundaries (Non-Goals)
 NEVER add the following to `phramecms/core`:

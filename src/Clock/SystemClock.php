@@ -6,7 +6,7 @@ namespace Phrame\Core\Clock;
 
 use DateTimeImmutable;
 use DateTimeZone;
-use Phrame\Core\Contract\ClockInterface;
+use Psr\Clock\ClockInterface;
 
 final readonly class SystemClock implements ClockInterface
 {

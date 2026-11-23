@@ -11,7 +11,6 @@ use Phrame\Core\Audit\InMemoryAuditLogger;
 use Phrame\Core\Audit\NullAuditLogger;
 use Phrame\Core\Contract\ActorInterface;
 use Phrame\Core\Contract\AuditLoggerInterface;
-use Phrame\Core\Contract\ClockInterface;
 use Phrame\Core\Contract\IdempotencyStoreInterface;
 use Phrame\Core\Contract\OperationInterface;
 use Phrame\Core\Contract\PolicyEnforcerInterface;
@@ -31,6 +30,7 @@ use Phrame\Core\Schema\ValidationResult;
 use Phrame\Core\Security\ActorType;
 use Phrame\Core\Security\AllowAllPolicyEnforcer;
 use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
 use RuntimeException;
 
 final class OperationBusTest extends TestCase
