@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Security;
+namespace PhrameCms\Core\Tests\Security;
 
-use Phrame\Core\Security\ActorType;
+use PhrameCms\Core\Security\ActorType;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 

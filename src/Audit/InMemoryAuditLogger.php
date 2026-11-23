@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Audit;
+namespace PhrameCms\Core\Audit;
 
-use Phrame\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\AuditLoggerInterface;
 
 final class InMemoryAuditLogger implements AuditLoggerInterface
 {

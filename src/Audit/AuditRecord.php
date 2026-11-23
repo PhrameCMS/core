@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Audit;
+namespace PhrameCms\Core\Audit;
 
 use DateTimeImmutable;
-use Phrame\Core\Security\ActorType;
+use PhrameCms\Core\Security\ActorType;
 
 final readonly class AuditRecord
 {

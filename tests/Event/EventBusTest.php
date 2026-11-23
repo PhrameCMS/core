@@ -2,20 +2,20 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Event;
+namespace PhrameCms\Core\Tests\Event;
 
 use InvalidArgumentException;
-use Phrame\Core\Event\AlterEvent;
-use Phrame\Core\Event\EventDispatcher;
-use Phrame\Core\Event\ListenerProvider;
-use Phrame\Core\Exception\CoreException;
-use Phrame\Core\Tests\Event\Fixture\ConcreteEvent;
-use Phrame\Core\Tests\Event\Fixture\DirectEventInterface;
-use Phrame\Core\Tests\Event\Fixture\DomainEventInterface;
-use Phrame\Core\Tests\Event\Fixture\GrandparentEvent;
-use Phrame\Core\Tests\Event\Fixture\ParentEvent;
-use Phrame\Core\Tests\Event\Fixture\ParentEventInterface;
-use Phrame\Core\Tests\Event\Fixture\SchemaAlterEvent;
+use PhrameCms\Core\Event\AlterEvent;
+use PhrameCms\Core\Event\EventDispatcher;
+use PhrameCms\Core\Event\ListenerProvider;
+use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Tests\Event\Fixture\ConcreteEvent;
+use PhrameCms\Core\Tests\Event\Fixture\DirectEventInterface;
+use PhrameCms\Core\Tests\Event\Fixture\DomainEventInterface;
+use PhrameCms\Core\Tests\Event\Fixture\GrandparentEvent;
+use PhrameCms\Core\Tests\Event\Fixture\ParentEvent;
+use PhrameCms\Core\Tests\Event\Fixture\ParentEventInterface;
+use PhrameCms\Core\Tests\Event\Fixture\SchemaAlterEvent;
 use PHPUnit\Framework\TestCase;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\EventDispatcher\ListenerProviderInterface;
@@ -373,7 +373,7 @@ final class EventBusTest extends TestCase
         /** @var list<string> $called */
         $called = [];
 
-        $provider->addListener('Phrame\\Optional\\UnloadedEvent', static function () use (&$called): void {
+        $provider->addListener('PhrameCms\\Optional\\UnloadedEvent', static function () use (&$called): void {
             $called[] = 'unloaded';
         });
         $provider->addListener('\\' . strtolower(ConcreteEvent::class), static function () use (&$called): void {

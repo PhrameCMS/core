@@ -2,17 +2,17 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Contract;
+namespace PhrameCms\Core\Tests\Contract;
 
-use Phrame\Core\Contract\ActorInterface;
-use Phrame\Core\Contract\AuditLoggerInterface;
-use Phrame\Core\Contract\ContainerBuilderInterface;
-use Phrame\Core\Contract\IdempotencyStoreInterface;
-use Phrame\Core\Contract\ModuleInterface;
-use Phrame\Core\Contract\OperationInterface;
-use Phrame\Core\Contract\PolicyEnforcerInterface;
-use Phrame\Core\Contract\SchemaValidatorInterface;
-use Phrame\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\IdempotencyStoreInterface;
+use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
+use PhrameCms\Core\Contract\SchemaValidatorInterface;
+use PhrameCms\Core\Contract\TaggedContainerInterface;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use ReflectionClass;

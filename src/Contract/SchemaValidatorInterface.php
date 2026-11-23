@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Contract;
+namespace PhrameCms\Core\Contract;
 
-use Phrame\Core\Schema\ValidationResult;
+use PhrameCms\Core\Schema\ValidationResult;
 
 interface SchemaValidatorInterface
 {

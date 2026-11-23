@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Schema;
+namespace PhrameCms\Core\Tests\Schema;
 
 use InvalidArgumentException;
-use Phrame\Core\Exception\ValidationException;
-use Phrame\Core\Schema\ValidationError;
-use Phrame\Core\Schema\ValidationResult;
+use PhrameCms\Core\Exception\ValidationException;
+use PhrameCms\Core\Schema\ValidationError;
+use PhrameCms\Core\Schema\ValidationResult;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 use RuntimeException;

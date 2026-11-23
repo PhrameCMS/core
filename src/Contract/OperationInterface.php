@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Contract;
+namespace PhrameCms\Core\Contract;
 
-use Phrame\Core\Operation\ExecutionContext;
-use Phrame\Core\Operation\OperationMetadata;
-use Phrame\Core\Operation\OperationResult;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationMetadata;
+use PhrameCms\Core\Operation\OperationResult;
 
 interface OperationInterface
 {

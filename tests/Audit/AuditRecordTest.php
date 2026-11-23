@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Audit;
+namespace PhrameCms\Core\Tests\Audit;
 
 use DateTimeImmutable;
-use Phrame\Core\Audit\AuditRecord;
-use Phrame\Core\Security\ActorType;
+use PhrameCms\Core\Audit\AuditRecord;
+use PhrameCms\Core\Security\ActorType;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 

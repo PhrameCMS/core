@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Schema;
+namespace PhrameCms\Core\Schema;
 
-use Phrame\Core\Contract\SchemaValidatorInterface;
-use Phrame\Core\Exception\CoreException;
+use PhrameCms\Core\Contract\SchemaValidatorInterface;
+use PhrameCms\Core\Exception\CoreException;
 use stdClass;
 
 /**

@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Clock;
+namespace PhrameCms\Core\Tests\Clock;
 
 use DateTimeImmutable;
 use DateTimeZone;
-use Phrame\Core\Clock\SystemClock;
+use PhrameCms\Core\Clock\SystemClock;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
 

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Event\Fixture;
+namespace PhrameCms\Core\Tests\Event\Fixture;
 
 class GrandparentEvent implements DomainEventInterface
 {

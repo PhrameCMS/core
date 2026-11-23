@@ -19,12 +19,12 @@
     },
     "autoload": {
         "psr-4": {
-            "Phrame\\Core\\": "src/"
+            "PhrameCms\\Core\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Phrame\\Core\\Tests\\": "tests/"
+            "PhrameCms\\Core\\Tests\\": "tests/"
         }
     },
     "config": {

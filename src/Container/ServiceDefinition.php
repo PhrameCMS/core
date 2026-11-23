@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Container;
+namespace PhrameCms\Core\Container;
 
 use Closure;
 

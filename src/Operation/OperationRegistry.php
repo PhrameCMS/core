@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Operation;
+namespace PhrameCms\Core\Operation;
 
-use Phrame\Core\Contract\OperationInterface;
-use Phrame\Core\Exception\CoreException;
-use Phrame\Core\Exception\OperationNotFoundException;
+use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\OperationNotFoundException;
 
 final class OperationRegistry
 {

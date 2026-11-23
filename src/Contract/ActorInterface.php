@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Contract;
+namespace PhrameCms\Core\Contract;
 
-use Phrame\Core\Security\ActorType;
+use PhrameCms\Core\Security\ActorType;
 
 interface ActorInterface
 {

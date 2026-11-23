@@ -2,28 +2,28 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core;
+namespace PhrameCms\Core;
 
 use Composer\InstalledVersions;
-use Phrame\Core\Audit\NullAuditLogger;
-use Phrame\Core\Clock\SystemClock;
-use Phrame\Core\Container\ContainerBuilder;
-use Phrame\Core\Contract\AuditLoggerInterface;
-use Phrame\Core\Contract\IdempotencyStoreInterface;
-use Phrame\Core\Contract\ModuleInterface;
-use Phrame\Core\Contract\OperationInterface;
-use Phrame\Core\Contract\PolicyEnforcerInterface;
-use Phrame\Core\Contract\SchemaValidatorInterface;
-use Phrame\Core\Contract\TaggedContainerInterface;
-use Phrame\Core\Exception\CircularDependencyException;
-use Phrame\Core\Exception\CoreException;
-use Phrame\Core\Exception\MissingDependencyException;
-use Phrame\Core\Module\ModuleResolver;
-use Phrame\Core\Operation\InMemoryIdempotencyStore;
-use Phrame\Core\Operation\OperationBus;
-use Phrame\Core\Operation\OperationRegistry;
-use Phrame\Core\Schema\JsonSchemaValidator;
-use Phrame\Core\Security\AllowAllPolicyEnforcer;
+use PhrameCms\Core\Audit\NullAuditLogger;
+use PhrameCms\Core\Clock\SystemClock;
+use PhrameCms\Core\Container\ContainerBuilder;
+use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\IdempotencyStoreInterface;
+use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
+use PhrameCms\Core\Contract\SchemaValidatorInterface;
+use PhrameCms\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Core\Exception\CircularDependencyException;
+use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\MissingDependencyException;
+use PhrameCms\Core\Module\ModuleResolver;
+use PhrameCms\Core\Operation\InMemoryIdempotencyStore;
+use PhrameCms\Core\Operation\OperationBus;
+use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Core\Schema\JsonSchemaValidator;
+use PhrameCms\Core\Security\AllowAllPolicyEnforcer;
 use Psr\Clock\ClockInterface;
 
 final class Kernel

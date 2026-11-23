@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Container;
+namespace PhrameCms\Core\Container;
 
-use Phrame\Core\Contract\TaggedContainerInterface;
-use Phrame\Core\Exception\CircularDependencyException;
-use Phrame\Core\Exception\ContainerException;
-use Phrame\Core\Exception\NotFoundException;
+use PhrameCms\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Core\Exception\CircularDependencyException;
+use PhrameCms\Core\Exception\ContainerException;
+use PhrameCms\Core\Exception\NotFoundException;
 use Psr\Container\ContainerExceptionInterface;
 use Throwable;
 

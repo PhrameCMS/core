@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Event;
+namespace PhrameCms\Core\Event;
 
 use Psr\EventDispatcher\StoppableEventInterface;
 

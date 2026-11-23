@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Operation;
+namespace PhrameCms\Core\Tests\Operation;
 
-use Phrame\Core\Contract\OperationInterface;
-use Phrame\Core\Exception\CoreException;
-use Phrame\Core\Exception\OperationNotFoundException;
-use Phrame\Core\Operation\ExecutionContext;
-use Phrame\Core\Operation\OperationMetadata;
-use Phrame\Core\Operation\OperationRegistry;
-use Phrame\Core\Operation\OperationResult;
+use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\OperationNotFoundException;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationMetadata;
+use PhrameCms\Core\Operation\OperationRegistry;
+use PhrameCms\Core\Operation\OperationResult;
 use PHPUnit\Framework\TestCase;
 
 final class OperationRegistryTest extends TestCase

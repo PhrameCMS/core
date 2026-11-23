@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Security;
+namespace PhrameCms\Core\Security;
 
 enum ActorType: string
 {

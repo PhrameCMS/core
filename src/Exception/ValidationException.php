@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Exception;
+namespace PhrameCms\Core\Exception;
 
-use Phrame\Core\Schema\ValidationError;
-use Phrame\Core\Schema\ValidationResult;
+use PhrameCms\Core\Schema\ValidationError;
+use PhrameCms\Core\Schema\ValidationResult;
 use Throwable;
 
 class ValidationException extends CoreException

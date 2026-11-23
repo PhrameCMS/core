@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Schema;
+namespace PhrameCms\Core\Tests\Schema;
 
-use Phrame\Core\Exception\CoreException;
-use Phrame\Core\Schema\JsonSchemaValidator;
+use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PHPUnit\Framework\TestCase;
 use stdClass;
 

@@ -2,12 +2,12 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Module;
+namespace PhrameCms\Core\Module;
 
-use Phrame\Core\Contract\ModuleInterface;
-use Phrame\Core\Exception\CircularDependencyException;
-use Phrame\Core\Exception\CoreException;
-use Phrame\Core\Exception\MissingDependencyException;
+use PhrameCms\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Exception\CircularDependencyException;
+use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\MissingDependencyException;
 use SplMinHeap;
 
 final class ModuleResolver

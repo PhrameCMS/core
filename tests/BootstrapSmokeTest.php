@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests;
+namespace PhrameCms\Core\Tests;
 
 use Composer\Autoload\ClassLoader;
 use PHPUnit\Framework\TestCase;
@@ -24,8 +24,8 @@ final class BootstrapSmokeTest extends TestCase
         self::assertArrayHasKey($vendorDir, $loaders);
 
         $prefixes = $loaders[$vendorDir]->getPrefixesPsr4();
-        self::assertArrayHasKey('Phrame\\Core\\', $prefixes);
-        self::assertArrayHasKey('Phrame\\Core\\Tests\\', $prefixes);
+        self::assertArrayHasKey('PhrameCms\\Core\\', $prefixes);
+        self::assertArrayHasKey('PhrameCms\\Core\\Tests\\', $prefixes);
 
         $expectedSrc = realpath(dirname(__DIR__) . '/src');
         $expectedTests = realpath(dirname(__DIR__) . '/tests');
@@ -34,11 +34,11 @@ final class BootstrapSmokeTest extends TestCase
 
         $srcPaths = array_map(
             static fn(string $path): string|false => realpath($path),
-            $prefixes['Phrame\\Core\\'],
+            $prefixes['PhrameCms\\Core\\'],
         );
         $testsPaths = array_map(
             static fn(string $path): string|false => realpath($path),
-            $prefixes['Phrame\\Core\\Tests\\'],
+            $prefixes['PhrameCms\\Core\\Tests\\'],
         );
 
         self::assertContains($expectedSrc, $srcPaths);

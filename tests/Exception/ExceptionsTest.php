@@ -2,16 +2,16 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Exception;
+namespace PhrameCms\Core\Tests\Exception;
 
-use Phrame\Core\Exception\AuthorizationException;
-use Phrame\Core\Exception\CircularDependencyException;
-use Phrame\Core\Exception\ContainerException;
-use Phrame\Core\Exception\CoreException;
-use Phrame\Core\Exception\MissingDependencyException;
-use Phrame\Core\Exception\NotFoundException;
-use Phrame\Core\Exception\OperationNotFoundException;
-use Phrame\Core\Exception\ValidationException;
+use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\CircularDependencyException;
+use PhrameCms\Core\Exception\ContainerException;
+use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\MissingDependencyException;
+use PhrameCms\Core\Exception\NotFoundException;
+use PhrameCms\Core\Exception\OperationNotFoundException;
+use PhrameCms\Core\Exception\ValidationException;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\NotFoundExceptionInterface;

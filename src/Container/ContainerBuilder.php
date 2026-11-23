@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Container;
+namespace PhrameCms\Core\Container;
 
 use Closure;
-use Phrame\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
 
 final class ContainerBuilder implements ContainerBuilderInterface
 {

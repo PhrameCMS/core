@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Operation;
+namespace PhrameCms\Core\Operation;
 
 use DateTimeImmutable;
 use DateTimeZone;
-use Phrame\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\ActorInterface;
 
 final readonly class ExecutionContext
 {

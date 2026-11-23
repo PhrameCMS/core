@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Schema;
+namespace PhrameCms\Core\Schema;
 
 use InvalidArgumentException;
 

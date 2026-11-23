@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Event;
+namespace PhrameCms\Core\Event;
 
-use Phrame\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\CoreException;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\EventDispatcher\ListenerProviderInterface;
 use Psr\EventDispatcher\StoppableEventInterface;

@@ -2,10 +2,10 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Security;
+namespace PhrameCms\Core\Security;
 
-use Phrame\Core\Contract\ActorInterface;
-use Phrame\Core\Contract\PolicyEnforcerInterface;
+use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 
 /**
  * Non-production development/testing fallback policy enforcer that permits all operations.

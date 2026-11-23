@@ -19,7 +19,7 @@ NEVER add the following to `phramecms/core`:
 
 ## Coding Standards
 - PHP `^8.5`, `declare(strict_types=1);` in every PHP file.
-- PSR-4 namespace: `Phrame\Core\` -> `src/`, tests: `Phrame\Core\Tests\` -> `tests/`.
+- PSR-4 namespace: `PhrameCms\Core\` -> `src/`, tests: `PhrameCms\Core\Tests\` -> `tests/`.
 - Prefer `readonly` DTOs, backed enums, explicit return types, and zero global mutable state.
 - Follow PER-CS coding style and PHPStan max level with zero baseline suppressions unless justified in a comment.
 

@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Module\Fixture;
+namespace PhrameCms\Core\Tests\Module\Fixture;
 
 use Closure;
-use Phrame\Core\Contract\ContainerBuilderInterface;
-use Phrame\Core\Contract\ModuleInterface;
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\ModuleInterface;
 use Psr\Container\ContainerInterface;
 
 final readonly class RecordingModule implements ModuleInterface

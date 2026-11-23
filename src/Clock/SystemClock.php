@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Clock;
+namespace PhrameCms\Core\Clock;
 
 use DateTimeImmutable;
 use DateTimeZone;

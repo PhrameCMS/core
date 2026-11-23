@@ -2,15 +2,15 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Operation;
+namespace PhrameCms\Core\Tests\Operation;
 
 use DateTimeImmutable;
-use Phrame\Core\Contract\ActorInterface;
-use Phrame\Core\Operation\ExecutionContext;
-use Phrame\Core\Operation\OperationMetadata;
-use Phrame\Core\Operation\OperationRequest;
-use Phrame\Core\Operation\OperationResult;
-use Phrame\Core\Security\ActorType;
+use PhrameCms\Core\Contract\ActorInterface;
+use PhrameCms\Core\Operation\ExecutionContext;
+use PhrameCms\Core\Operation\OperationMetadata;
+use PhrameCms\Core\Operation\OperationRequest;
+use PhrameCms\Core\Operation\OperationResult;
+use PhrameCms\Core\Security\ActorType;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 

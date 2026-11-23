@@ -2,19 +2,19 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Container;
+namespace PhrameCms\Core\Tests\Container;
 
-use Phrame\Core\Container\Container;
-use Phrame\Core\Container\ContainerBuilder;
-use Phrame\Core\Contract\ContainerBuilderInterface;
-use Phrame\Core\Contract\TaggedContainerInterface;
-use Phrame\Core\Exception\CircularDependencyException;
-use Phrame\Core\Exception\ContainerException;
-use Phrame\Core\Exception\NotFoundException;
-use Phrame\Core\Tests\Container\Fixture\AbstractService;
-use Phrame\Core\Tests\Container\Fixture\RequiredArgService;
-use Phrame\Core\Tests\Container\Fixture\SampleService;
-use Phrame\Core\Tests\Container\Fixture\StaticFactory;
+use PhrameCms\Core\Container\Container;
+use PhrameCms\Core\Container\ContainerBuilder;
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Core\Exception\CircularDependencyException;
+use PhrameCms\Core\Exception\ContainerException;
+use PhrameCms\Core\Exception\NotFoundException;
+use PhrameCms\Core\Tests\Container\Fixture\AbstractService;
+use PhrameCms\Core\Tests\Container\Fixture\RequiredArgService;
+use PhrameCms\Core\Tests\Container\Fixture\SampleService;
+use PhrameCms\Core\Tests\Container\Fixture\StaticFactory;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
@@ -429,7 +429,7 @@ final class ContainerTest extends TestCase
     public function testInvalidClassStringDefinitionsThrowContainerException(): void
     {
         $builder = new ContainerBuilder();
-        $builder->singleton('unknown.class', 'Phrame\\Core\\Tests\\Container\\NonExistentClass');
+        $builder->singleton('unknown.class', 'PhrameCms\\Core\\Tests\\Container\\NonExistentClass');
         $builder->singleton('abstract.class', AbstractService::class);
         $builder->singleton('required.arg', RequiredArgService::class);
 

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Exception;
+namespace PhrameCms\Core\Exception;
 
 use RuntimeException;
 

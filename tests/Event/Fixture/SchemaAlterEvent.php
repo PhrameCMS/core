@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Tests\Event\Fixture;
+namespace PhrameCms\Core\Tests\Event\Fixture;
 
-use Phrame\Core\Event\AlterEvent;
+use PhrameCms\Core\Event\AlterEvent;
 
 final class SchemaAlterEvent extends AlterEvent
 {

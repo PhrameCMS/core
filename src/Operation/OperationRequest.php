@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Phrame\Core\Operation;
+namespace PhrameCms\Core\Operation;
 
 final readonly class OperationRequest
 {
