@@ -5,19 +5,38 @@ declare(strict_types=1);
 namespace Phrame\Core\Tests;
 
 use DateTimeImmutable;
+use Phrame\Core\Audit\InMemoryAuditLogger;
+use Phrame\Core\Audit\NullAuditLogger;
 use Phrame\Core\Clock\SystemClock;
+use Phrame\Core\Contract\ActorInterface;
+use Phrame\Core\Contract\AuditLoggerInterface;
 use Phrame\Core\Contract\ClockInterface;
 use Phrame\Core\Contract\ContainerBuilderInterface;
+use Phrame\Core\Contract\IdempotencyStoreInterface;
 use Phrame\Core\Contract\ModuleInterface;
+use Phrame\Core\Contract\OperationInterface;
+use Phrame\Core\Contract\PolicyEnforcerInterface;
+use Phrame\Core\Contract\SchemaValidatorInterface;
 use Phrame\Core\Contract\TaggedContainerInterface;
 use Phrame\Core\Exception\CircularDependencyException;
 use Phrame\Core\Exception\CoreException;
 use Phrame\Core\Exception\MissingDependencyException;
 use Phrame\Core\Kernel;
+use Phrame\Core\Operation\ExecutionContext;
+use Phrame\Core\Operation\InMemoryIdempotencyStore;
+use Phrame\Core\Operation\OperationBus;
+use Phrame\Core\Operation\OperationMetadata;
+use Phrame\Core\Operation\OperationRegistry;
+use Phrame\Core\Operation\OperationRequest;
+use Phrame\Core\Operation\OperationResult;
+use Phrame\Core\Schema\JsonSchemaValidator;
+use Phrame\Core\Security\ActorType;
+use Phrame\Core\Security\AllowAllPolicyEnforcer;
 use Phrame\Core\Tests\Module\Fixture\RecordingModule;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use RuntimeException;
+use stdClass;
 
 final class KernelTest extends TestCase
 {
@@ -225,6 +244,122 @@ final class KernelTest extends TestCase
 
         $this->expectException(CoreException::class);
         $kernel->container();
+    }
+
+    public function testRegistersDefaultOperationPipelineServicesAndAutoDiscoversTaggedOperations(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+
+        $operation = new readonly class implements OperationInterface {
+            public function metadata(): OperationMetadata
+            {
+                return new OperationMetadata(
+                    name: 'demo.echo',
+                    description: 'Echoes message',
+                    inputSchema: [
+                        'type' => 'object',
+                        'required' => ['message'],
+                        'properties' => ['message' => ['type' => 'string']],
+                    ],
+                    outputSchema: ['type' => 'object'],
+                );
+            }
+
+            public function execute(array $input, ExecutionContext $context): OperationResult
+            {
+                return new OperationResult(data: ['echo' => $input['message']]);
+            }
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'demo',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($operation, $auditLogger): void {
+                    $builder->singleton('op.demo.echo', static fn(): OperationInterface => $operation, [OperationRegistry::OPERATION_TAG]);
+                    $builder->singleton(AuditLoggerInterface::class, static fn(): AuditLoggerInterface => $auditLogger);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+        $container = $kernel->container();
+
+        self::assertInstanceOf(JsonSchemaValidator::class, $container->get(SchemaValidatorInterface::class));
+        self::assertInstanceOf(InMemoryIdempotencyStore::class, $container->get(IdempotencyStoreInterface::class));
+        self::assertInstanceOf(AllowAllPolicyEnforcer::class, $container->get(PolicyEnforcerInterface::class));
+        self::assertSame($auditLogger, $container->get(AuditLoggerInterface::class));
+
+        $registry = $container->get(OperationRegistry::class);
+        self::assertInstanceOf(OperationRegistry::class, $registry);
+        self::assertTrue($registry->has('demo.echo'));
+        self::assertSame($operation, $registry->get('demo.echo'));
+
+        $bus = $container->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+
+        $actor = new readonly class implements ActorInterface {
+            public function id(): string
+            {
+                return 'user:1';
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Human;
+            }
+
+            public function scopes(): array
+            {
+                return [];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+
+        $result = $bus->execute(new OperationRequest(
+            operation: 'demo.echo',
+            input: ['message' => 'hello'],
+            context: new ExecutionContext($actor, 'corr-kernel'),
+        ));
+
+        self::assertSame(['echo' => 'hello'], $result->data);
+        self::assertCount(1, $auditLogger->all());
+        self::assertSame('demo.echo', $auditLogger->last()?->operation);
+    }
+
+    public function testRegistersNullAuditLoggerByDefault(): void
+    {
+        $kernel = new Kernel();
+        $kernel->boot();
+
+        self::assertInstanceOf(NullAuditLogger::class, $kernel->container()->get(AuditLoggerInterface::class));
+    }
+
+    public function testRejectsInvalidServiceTaggedAsOperation(): void
+    {
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'bad-op',
+                onRegister: static function (ContainerBuilderInterface $builder): void {
+                    $builder->singleton('op.invalid', static fn(): stdClass => new stdClass(), [OperationRegistry::OPERATION_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+
+        $this->expectException(CoreException::class);
+        $this->expectExceptionMessage('Service tagged "phrame.operation" must implement');
+
+        $kernel->container()->get(OperationRegistry::class);
     }
 
     /**

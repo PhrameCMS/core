@@ -8,6 +8,7 @@ use Phrame\Core\Contract\ActorInterface;
 use Phrame\Core\Contract\AuditLoggerInterface;
 use Phrame\Core\Contract\ClockInterface;
 use Phrame\Core\Contract\ContainerBuilderInterface;
+use Phrame\Core\Contract\IdempotencyStoreInterface;
 use Phrame\Core\Contract\ModuleInterface;
 use Phrame\Core\Contract\OperationInterface;
 use Phrame\Core\Contract\PolicyEnforcerInterface;
@@ -30,6 +31,7 @@ final class ContractsTest extends TestCase
             AuditLoggerInterface::class,
             OperationInterface::class,
             SchemaValidatorInterface::class,
+            IdempotencyStoreInterface::class,
             ClockInterface::class,
         ] as $interface) {
             self::assertTrue(interface_exists($interface), $interface . ' should exist.');

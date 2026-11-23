@@ -4,15 +4,27 @@ declare(strict_types=1);
 
 namespace Phrame\Core;
 
+use Composer\InstalledVersions;
+use Phrame\Core\Audit\NullAuditLogger;
 use Phrame\Core\Clock\SystemClock;
 use Phrame\Core\Container\ContainerBuilder;
+use Phrame\Core\Contract\AuditLoggerInterface;
 use Phrame\Core\Contract\ClockInterface;
+use Phrame\Core\Contract\IdempotencyStoreInterface;
 use Phrame\Core\Contract\ModuleInterface;
+use Phrame\Core\Contract\OperationInterface;
+use Phrame\Core\Contract\PolicyEnforcerInterface;
+use Phrame\Core\Contract\SchemaValidatorInterface;
 use Phrame\Core\Contract\TaggedContainerInterface;
 use Phrame\Core\Exception\CircularDependencyException;
 use Phrame\Core\Exception\CoreException;
 use Phrame\Core\Exception\MissingDependencyException;
 use Phrame\Core\Module\ModuleResolver;
+use Phrame\Core\Operation\InMemoryIdempotencyStore;
+use Phrame\Core\Operation\OperationBus;
+use Phrame\Core\Operation\OperationRegistry;
+use Phrame\Core\Schema\JsonSchemaValidator;
+use Phrame\Core\Security\AllowAllPolicyEnforcer;
 
 final class Kernel
 {
@@ -39,7 +51,11 @@ final class Kernel
 
     /**
      * Boots the kernel idempotently using a two-phase lifecycle:
-     * 1. Registers core services (`Kernel`, `ClockInterface` via `SystemClock`) and invokes `register()` on all modules in dependency order.
+     * 1. Registers core services (`Kernel`, `ClockInterface`, `SchemaValidatorInterface`,
+     *    `IdempotencyStoreInterface`, `AuditLoggerInterface`, conditional dev-only
+     *    `PolicyEnforcerInterface` when `phramecms/user` is not installed, `OperationRegistry`
+     *    auto-discovering `phrame.operation`-tagged services, and `OperationBus`) and invokes
+     *    `register()` on all modules in dependency order.
      * 2. Builds the DI container and invokes `boot()` on all modules in dependency order.
      *
      * Calling `boot()` after the kernel is already booted is a safe no-op.
@@ -63,6 +79,54 @@ final class Kernel
             $builder->singleton(self::class, fn(): self => $this);
             $builder->singleton(SystemClock::class, SystemClock::class);
             $builder->alias(ClockInterface::class, SystemClock::class);
+
+            $builder->singleton(JsonSchemaValidator::class, JsonSchemaValidator::class);
+            $builder->alias(SchemaValidatorInterface::class, JsonSchemaValidator::class);
+
+            $builder->singleton(InMemoryIdempotencyStore::class, InMemoryIdempotencyStore::class);
+            $builder->alias(IdempotencyStoreInterface::class, InMemoryIdempotencyStore::class);
+
+            $builder->singleton(NullAuditLogger::class, NullAuditLogger::class);
+            $builder->alias(AuditLoggerInterface::class, NullAuditLogger::class);
+
+            if (!InstalledVersions::isInstalled('phramecms/user')) {
+                $builder->singleton(AllowAllPolicyEnforcer::class, AllowAllPolicyEnforcer::class);
+                $builder->alias(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
+            }
+
+            $builder->singleton(
+                OperationRegistry::class,
+                static function (TaggedContainerInterface $container): OperationRegistry {
+                    $registry = new OperationRegistry();
+
+                    foreach ($container->tagged(OperationRegistry::OPERATION_TAG) as $service) {
+                        if (!$service instanceof OperationInterface) {
+                            throw new CoreException(sprintf(
+                                'Service tagged "%s" must implement %s, got %s.',
+                                OperationRegistry::OPERATION_TAG,
+                                OperationInterface::class,
+                                get_debug_type($service),
+                            ));
+                        }
+
+                        $registry->register($service);
+                    }
+
+                    return $registry;
+                },
+            );
+
+            $builder->singleton(
+                OperationBus::class,
+                static fn(TaggedContainerInterface $container): OperationBus => new OperationBus(
+                    registry: self::resolveTypedService($container, OperationRegistry::class),
+                    policyEnforcer: self::resolveTypedService($container, PolicyEnforcerInterface::class),
+                    schemaValidator: self::resolveTypedService($container, SchemaValidatorInterface::class),
+                    auditLogger: self::resolveTypedService($container, AuditLoggerInterface::class),
+                    idempotencyStore: self::resolveTypedService($container, IdempotencyStoreInterface::class),
+                    clock: self::resolveTypedService($container, ClockInterface::class),
+                ),
+            );
 
             foreach ($this->modules as $module) {
                 $module->register($builder);
@@ -110,5 +174,28 @@ final class Kernel
     public function isBooted(): bool
     {
         return $this->booted;
+    }
+
+    /**
+     * @template T of object
+     *
+     * @param class-string<T> $type
+     *
+     * @return T
+     */
+    private static function resolveTypedService(TaggedContainerInterface $container, string $type): object
+    {
+        $service = $container->get($type);
+
+        if (!$service instanceof $type) {
+            throw new CoreException(sprintf(
+                'Service "%s" must be an instance of %s, got %s.',
+                $type,
+                $type,
+                get_debug_type($service),
+            ));
+        }
+
+        return $service;
     }
 }

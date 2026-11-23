@@ -1,0 +1,873 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Phrame\Core\Tests\Operation;
+
+use Closure;
+use DateTimeImmutable;
+use Phrame\Core\Audit\AuditRecord;
+use Phrame\Core\Audit\InMemoryAuditLogger;
+use Phrame\Core\Audit\NullAuditLogger;
+use Phrame\Core\Contract\ActorInterface;
+use Phrame\Core\Contract\AuditLoggerInterface;
+use Phrame\Core\Contract\ClockInterface;
+use Phrame\Core\Contract\IdempotencyStoreInterface;
+use Phrame\Core\Contract\OperationInterface;
+use Phrame\Core\Contract\PolicyEnforcerInterface;
+use Phrame\Core\Contract\SchemaValidatorInterface;
+use Phrame\Core\Exception\AuthorizationException;
+use Phrame\Core\Exception\OperationNotFoundException;
+use Phrame\Core\Exception\ValidationException;
+use Phrame\Core\Operation\ExecutionContext;
+use Phrame\Core\Operation\InMemoryIdempotencyStore;
+use Phrame\Core\Operation\OperationBus;
+use Phrame\Core\Operation\OperationMetadata;
+use Phrame\Core\Operation\OperationRegistry;
+use Phrame\Core\Operation\OperationRequest;
+use Phrame\Core\Operation\OperationResult;
+use Phrame\Core\Schema\JsonSchemaValidator;
+use Phrame\Core\Schema\ValidationResult;
+use Phrame\Core\Security\ActorType;
+use Phrame\Core\Security\AllowAllPolicyEnforcer;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+final class OperationBusTest extends TestCase
+{
+    public function testFullHappyPathExecutionAndAuditRecordVerification(): void
+    {
+        $fixedNow = new DateTimeImmutable('2026-11-23T08:00:00+00:00');
+        $auditLogger = new InMemoryAuditLogger();
+        $invocations = 0;
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.create',
+                description: 'Create an entity',
+                inputSchema: [
+                    'type' => 'object',
+                    'required' => ['title'],
+                    'properties' => [
+                        'title' => ['type' => 'string', 'minLength' => 3],
+                    ],
+                    'additionalProperties' => false,
+                ],
+                outputSchema: ['type' => 'object'],
+                requiredPermissions: ['entity.create'],
+                mutatesState: true,
+                supportsDryRun: true,
+            ),
+            handler: static function (array $input, ExecutionContext $context) use (&$invocations): OperationResult {
+                ++$invocations;
+
+                return new OperationResult(
+                    data: ['id' => 'node:1', 'title' => $input['title']],
+                    dryRun: $context->dryRun,
+                    target: 'node:1',
+                    beforeHash: 'sha256:before',
+                    afterHash: 'sha256:after',
+                );
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: new InMemoryIdempotencyStore(),
+            clock: $this->createFixedClock($fixedNow),
+        );
+
+        $actor = $this->createActor(
+            id: 'agent:claude',
+            type: ActorType::Agent,
+            scopes: ['entity.create'],
+            onBehalfOf: 'user:42',
+            sessionId: 'sess-001',
+        );
+
+        $context = new ExecutionContext(
+            actor: $actor,
+            correlationId: 'corr-123',
+            dryRun: false,
+            idempotencyKey: 'idem-001',
+            timestamp: $fixedNow,
+        );
+
+        $result = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: ['title' => 'Hello PhrameCMS'],
+            context: $context,
+        ));
+
+        self::assertSame(1, $invocations);
+        self::assertSame(['id' => 'node:1', 'title' => 'Hello PhrameCMS'], $result->data);
+        self::assertFalse($result->dryRun);
+        self::assertSame('node:1', $result->target);
+
+        self::assertCount(1, $auditLogger->all());
+        $record = $auditLogger->last();
+        self::assertNotNull($record);
+        self::assertMatchesRegularExpression(
+            '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/',
+            $record->id,
+        );
+        self::assertSame($fixedNow, $record->occurredAt);
+        self::assertSame('agent:claude', $record->actorId);
+        self::assertSame(ActorType::Agent, $record->actorType);
+        self::assertSame('user:42', $record->onBehalfOf);
+        self::assertSame('sess-001', $record->sessionId);
+        self::assertSame('entity.create', $record->operation);
+        self::assertSame('node:1', $record->target);
+        self::assertFalse($record->dryRun);
+        self::assertTrue($record->success);
+        self::assertSame('sha256:before', $record->beforeHash);
+        self::assertSame('sha256:after', $record->afterHash);
+        self::assertSame('corr-123', $record->correlationId);
+        self::assertSame([
+            'replayed' => false,
+            'idempotencyKey' => 'idem-001',
+        ], $record->metadata);
+    }
+
+    public function testPipelineExecutesAllStepsInDeterministicOrder(): void
+    {
+        /** @var list<string> $trace */
+        $trace = [];
+        $recordStep = static function (string $step) use (&$trace): void {
+            $trace[] = $step;
+        };
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'trace.op',
+                description: 'Trace order',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                requiredPermissions: ['trace.run'],
+                supportsDryRun: true,
+            ),
+            handler: static function (array $input, ExecutionContext $context) use ($recordStep): OperationResult {
+                $recordStep('6:execute');
+
+                return new OperationResult(data: ['ok' => true]);
+            },
+        );
+
+        $policy = new readonly class ($recordStep) implements PolicyEnforcerInterface {
+            /**
+             * @param Closure(string): void $recordStep
+             */
+            public function __construct(private Closure $recordStep) {}
+
+            public function assertAllowed(
+                ActorInterface $actor,
+                string $operation,
+                array $requiredPermissions,
+                array $context = [],
+            ): void {
+                ($this->recordStep)('2:policy');
+            }
+        };
+
+        $validator = new readonly class ($recordStep) implements SchemaValidatorInterface {
+            /**
+             * @param Closure(string): void $recordStep
+             */
+            public function __construct(private Closure $recordStep) {}
+
+            public function validate(array $data, array $jsonSchema): ValidationResult
+            {
+                ($this->recordStep)('4:validate');
+
+                return ValidationResult::valid();
+            }
+        };
+
+        $idempotencyStore = new class ($recordStep) implements IdempotencyStoreInterface {
+            private readonly InMemoryIdempotencyStore $inner;
+
+            /**
+             * @param Closure(string): void $recordStep
+             */
+            public function __construct(private readonly Closure $recordStep)
+            {
+                $this->inner = new InMemoryIdempotencyStore();
+            }
+
+            public function get(string $actorId, string $operation, string $key): ?OperationResult
+            {
+                ($this->recordStep)('5:idempotency.get');
+
+                return $this->inner->get($actorId, $operation, $key);
+            }
+
+            public function put(string $actorId, string $operation, string $key, OperationResult $result): void
+            {
+                ($this->recordStep)('7:idempotency.put');
+                $this->inner->put($actorId, $operation, $key, $result);
+            }
+        };
+
+        $auditLogger = new readonly class ($recordStep) implements AuditLoggerInterface {
+            /**
+             * @param Closure(string): void $recordStep
+             */
+            public function __construct(private Closure $recordStep) {}
+
+            public function record(AuditRecord $record): void
+            {
+                ($this->recordStep)('8:audit');
+            }
+        };
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: $policy,
+            schemaValidator: $validator,
+            auditLogger: $auditLogger,
+            idempotencyStore: $idempotencyStore,
+        );
+
+        $bus->execute(new OperationRequest(
+            operation: 'trace.op',
+            input: [],
+            context: new ExecutionContext(
+                actor: $this->createActor('user:1'),
+                correlationId: 'corr-order',
+                dryRun: false,
+                idempotencyKey: 'key-1',
+            ),
+        ));
+
+        self::assertSame([
+            '2:policy',
+            '4:validate',
+            '5:idempotency.get',
+            '6:execute',
+            '7:idempotency.put',
+            '8:audit',
+        ], $trace);
+    }
+
+    public function testAuthorizationDeniedBlocksValidationAndHandlerAndEmitsFailedAuditRecord(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $validatorCalled = false;
+        $handlerCalled = false;
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.delete',
+                description: 'Delete entity',
+                inputSchema: ['type' => 'object', 'required' => ['id']],
+                outputSchema: ['type' => 'object'],
+                requiredPermissions: ['entity.delete'],
+                mutatesState: true,
+                supportsDryRun: false,
+            ),
+            handler: static function () use (&$handlerCalled): OperationResult {
+                $handlerCalled = true;
+
+                return new OperationResult();
+            },
+        );
+
+        $denyingPolicy = new readonly class implements PolicyEnforcerInterface {
+            public function assertAllowed(
+                ActorInterface $actor,
+                string $operation,
+                array $requiredPermissions,
+                array $context = [],
+            ): void {
+                throw AuthorizationException::denied($actor->id(), $operation, $requiredPermissions);
+            }
+        };
+
+        $spyValidator = new readonly class (static function () use (&$validatorCalled): void {
+            $validatorCalled = true;
+        }) implements SchemaValidatorInterface {
+            /**
+             * @param Closure(): void $onValidate
+             */
+            public function __construct(private Closure $onValidate) {}
+
+            public function validate(array $data, array $jsonSchema): ValidationResult
+            {
+                ($this->onValidate)();
+
+                return ValidationResult::valid();
+            }
+        };
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: $denyingPolicy,
+            schemaValidator: $spyValidator,
+            auditLogger: $auditLogger,
+        );
+
+        try {
+            // Even with dryRun: true (unsupported) and missing required input, policy MUST run first.
+            $bus->execute(new OperationRequest(
+                operation: 'entity.delete',
+                input: [],
+                context: new ExecutionContext(
+                    actor: $this->createActor('agent:limited', ActorType::Agent),
+                    correlationId: 'corr-denied',
+                    dryRun: true,
+                ),
+            ));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException $e) {
+            self::assertSame('agent:limited', $e->actorId());
+            self::assertSame('entity.delete', $e->operation());
+            self::assertSame(['entity.delete'], $e->requiredPermissions());
+        }
+
+        self::assertFalse($validatorCalled);
+        self::assertFalse($handlerCalled);
+        self::assertCount(1, $auditLogger->all());
+
+        $record = $auditLogger->last();
+        self::assertNotNull($record);
+        self::assertFalse($record->success);
+        self::assertTrue($record->dryRun);
+        self::assertSame('agent:limited', $record->actorId);
+        self::assertSame('entity.delete', $record->operation);
+        self::assertSame('corr-denied', $record->correlationId);
+        self::assertSame('authorization', $record->metadata['stage'] ?? null);
+        self::assertSame(AuthorizationException::class, $record->metadata['exception'] ?? null);
+    }
+
+    public function testInvalidInputFailsJsonSchemaValidationWithAccurateNestedPathsAndNeverInvokesHandler(): void
+    {
+        $handlerCalled = false;
+        $auditLogger = new InMemoryAuditLogger();
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'batch.import',
+                description: 'Import batch items',
+                inputSchema: [
+                    'type' => 'object',
+                    'required' => ['items'],
+                    'properties' => [
+                        'items' => [
+                            'type' => 'array',
+                            'minItems' => 1,
+                            'items' => [
+                                'type' => 'object',
+                                'required' => ['name'],
+                                'properties' => [
+                                    'name' => ['type' => 'string', 'minLength' => 2],
+                                ],
+                                'additionalProperties' => false,
+                            ],
+                        ],
+                    ],
+                    'additionalProperties' => false,
+                ],
+                outputSchema: ['type' => 'object'],
+            ),
+            handler: static function () use (&$handlerCalled): OperationResult {
+                $handlerCalled = true;
+
+                return new OperationResult();
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+        );
+
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'batch.import',
+                input: [
+                    'items' => [
+                        ['name' => 'A'],
+                        [],
+                    ],
+                ],
+                context: new ExecutionContext(
+                    actor: $this->createActor('user:1'),
+                    correlationId: 'corr-invalid',
+                ),
+            ));
+            self::fail('Expected ValidationException.');
+        } catch (ValidationException $e) {
+            $errorsByPath = $e->validationResult()->errorsByPath();
+            self::assertArrayHasKey('/items/0/name', $errorsByPath);
+            self::assertArrayHasKey('/items/1/name', $errorsByPath);
+            self::assertSame('minLength', $e->errors()[0]->keyword);
+            self::assertSame('required', $e->errors()[1]->keyword);
+        }
+
+        self::assertFalse($handlerCalled);
+    }
+
+    public function testDryRunOnNonSupportingOperationThrowsValidationExceptionBeforeValidationAndHandler(): void
+    {
+        $validatorCalled = false;
+        $handlerCalled = false;
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'cache.clear',
+                description: 'Clear caches',
+                inputSchema: ['type' => 'object', 'required' => ['scope']],
+                outputSchema: ['type' => 'object'],
+                supportsDryRun: false,
+            ),
+            handler: static function () use (&$handlerCalled): OperationResult {
+                $handlerCalled = true;
+
+                return new OperationResult();
+            },
+        );
+
+        $spyValidator = new readonly class (static function () use (&$validatorCalled): void {
+            $validatorCalled = true;
+        }) implements SchemaValidatorInterface {
+            /**
+             * @param Closure(): void $onValidate
+             */
+            public function __construct(private Closure $onValidate) {}
+
+            public function validate(array $data, array $jsonSchema): ValidationResult
+            {
+                ($this->onValidate)();
+
+                return ValidationResult::valid();
+            }
+        };
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: $spyValidator,
+            auditLogger: new NullAuditLogger(),
+        );
+
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'cache.clear',
+                input: [],
+                context: new ExecutionContext(
+                    actor: $this->createActor('user:1'),
+                    correlationId: 'corr-dryrun-unsupported',
+                    dryRun: true,
+                ),
+            ));
+            self::fail('Expected ValidationException.');
+        } catch (ValidationException $e) {
+            self::assertStringContainsString('does not support dry-run', $e->getMessage());
+            self::assertCount(1, $e->errors());
+            self::assertSame('dryRun', $e->errors()[0]->keyword);
+        }
+
+        self::assertFalse($validatorCalled);
+        self::assertFalse($handlerCalled);
+    }
+
+    public function testDryRunNeverPollutesIdempotencyStoreAndLogsDryRunTrue(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $idempotencyStore = new InMemoryIdempotencyStore();
+        $executions = 0;
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.update',
+                description: 'Update entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: true,
+                supportsDryRun: true,
+            ),
+            handler: static function (array $input, ExecutionContext $context) use (&$executions): OperationResult {
+                ++$executions;
+
+                return new OperationResult(
+                    data: ['run' => $executions, 'dryRun' => $context->dryRun],
+                    dryRun: $context->dryRun,
+                    target: 'node:7',
+                );
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: $idempotencyStore,
+        );
+
+        $actor = $this->createActor('agent:planner', ActorType::Agent);
+
+        // 1. Dry-run with an idempotency key must NOT store anything.
+        $dryResult = $bus->execute(new OperationRequest(
+            operation: 'entity.update',
+            input: [],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: 'corr-dry',
+                dryRun: true,
+                idempotencyKey: 'shared-key',
+            ),
+        ));
+
+        self::assertSame(1, $executions);
+        self::assertTrue($dryResult->dryRun);
+        self::assertNull($idempotencyStore->get('agent:planner', 'entity.update', 'shared-key'));
+
+        // 2. Subsequent live call with the SAME idempotency key MUST execute freshly and cache live result.
+        $liveResult = $bus->execute(new OperationRequest(
+            operation: 'entity.update',
+            input: [],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: 'corr-live',
+                dryRun: false,
+                idempotencyKey: 'shared-key',
+            ),
+        ));
+
+        self::assertSame(2, $executions);
+        self::assertFalse($liveResult->dryRun);
+        self::assertSame($liveResult, $idempotencyStore->get('agent:planner', 'entity.update', 'shared-key'));
+
+        // 3. Another dry-run with the SAME key MUST NOT return the cached live result.
+        $secondDryResult = $bus->execute(new OperationRequest(
+            operation: 'entity.update',
+            input: [],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: 'corr-dry-2',
+                dryRun: true,
+                idempotencyKey: 'shared-key',
+            ),
+        ));
+
+        self::assertSame(3, $executions);
+        self::assertTrue($secondDryResult->dryRun);
+
+        $records = $auditLogger->all();
+        self::assertCount(3, $records);
+        self::assertTrue($records[0]->dryRun);
+        self::assertTrue($records[0]->success);
+        self::assertFalse($records[1]->dryRun);
+        self::assertTrue($records[2]->dryRun);
+    }
+
+    public function testIdempotencyDeduplicatesRetriesAndScopesByActorAndOperation(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $idempotencyStore = new InMemoryIdempotencyStore();
+        $opACount = 0;
+        $opBCount = 0;
+
+        $opA = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.create',
+                description: 'Create entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: true,
+            ),
+            handler: static function () use (&$opACount): OperationResult {
+                ++$opACount;
+
+                return new OperationResult(data: ['op' => 'A', 'call' => $opACount], target: 'node:' . $opACount);
+            },
+        );
+
+        $opB = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.publish',
+                description: 'Publish entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: true,
+            ),
+            handler: static function () use (&$opBCount): OperationResult {
+                ++$opBCount;
+
+                return new OperationResult(data: ['op' => 'B', 'call' => $opBCount], target: 'pub:' . $opBCount);
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$opA, $opB]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: $idempotencyStore,
+        );
+
+        $actor1 = $this->createActor('user:1');
+        $actor2 = $this->createActor('user:2');
+
+        // First call executes opA.
+        $first = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: [],
+            context: new ExecutionContext($actor1, 'corr-1', idempotencyKey: 'retry-key'),
+        ));
+
+        // Retry with same actor, same operation, same key returns cached result without executing side effects.
+        $retry = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: [],
+            context: new ExecutionContext($actor1, 'corr-2', idempotencyKey: 'retry-key'),
+        ));
+
+        self::assertSame(1, $opACount);
+        self::assertSame($first, $retry);
+
+        // Same key + same operation + DIFFERENT actor executes freshly.
+        $differentActor = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: [],
+            context: new ExecutionContext($actor2, 'corr-3', idempotencyKey: 'retry-key'),
+        ));
+
+        self::assertSame(2, $opACount);
+        self::assertSame(['op' => 'A', 'call' => 2], $differentActor->data);
+
+        // Same key + same actor + DIFFERENT operation executes freshly.
+        $differentOp = $bus->execute(new OperationRequest(
+            operation: 'entity.publish',
+            input: [],
+            context: new ExecutionContext($actor1, 'corr-4', idempotencyKey: 'retry-key'),
+        ));
+
+        self::assertSame(1, $opBCount);
+        self::assertSame(['op' => 'B', 'call' => 1], $differentOp->data);
+
+        $records = $auditLogger->all();
+        self::assertCount(4, $records);
+        self::assertFalse($records[0]->metadata['replayed']);
+        self::assertTrue($records[1]->metadata['replayed']);
+        self::assertFalse($records[2]->metadata['replayed']);
+        self::assertFalse($records[3]->metadata['replayed']);
+    }
+
+    public function testHandlerExceptionRecordsFailedAuditEntryBeforeRethrowingAndDoesNotCacheIdempotency(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $idempotencyStore = new InMemoryIdempotencyStore();
+        $attempts = 0;
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.flaky',
+                description: 'Fails on first attempt',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+            ),
+            handler: static function () use (&$attempts): OperationResult {
+                ++$attempts;
+
+                if ($attempts === 1) {
+                    throw new RuntimeException('Downstream storage unavailable.');
+                }
+
+                return new OperationResult(data: ['attempt' => $attempts], target: 'node:99');
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: $idempotencyStore,
+        );
+
+        $actor = $this->createActor('user:1');
+
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'entity.flaky',
+                input: [],
+                context: new ExecutionContext($actor, 'corr-fail', idempotencyKey: 'flaky-key'),
+            ));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException $e) {
+            self::assertSame('Downstream storage unavailable.', $e->getMessage());
+        }
+
+        self::assertCount(1, $auditLogger->all());
+        $failedRecord = $auditLogger->last();
+        self::assertNotNull($failedRecord);
+        self::assertFalse($failedRecord->success);
+        self::assertSame('entity.flaky', $failedRecord->operation);
+        self::assertSame('corr-fail', $failedRecord->correlationId);
+        self::assertSame('execution', $failedRecord->metadata['stage'] ?? null);
+        self::assertSame(RuntimeException::class, $failedRecord->metadata['exception'] ?? null);
+        self::assertSame('Downstream storage unavailable.', $failedRecord->metadata['error'] ?? null);
+        self::assertNull($idempotencyStore->get('user:1', 'entity.flaky', 'flaky-key'));
+
+        // Retry after failure must succeed because failure was not cached.
+        $recovered = $bus->execute(new OperationRequest(
+            operation: 'entity.flaky',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-retry', idempotencyKey: 'flaky-key'),
+        ));
+
+        self::assertSame(['attempt' => 2], $recovered->data);
+        self::assertCount(2, $auditLogger->all());
+        self::assertTrue($auditLogger->last()?->success);
+    }
+
+    public function testUnknownOperationThrowsOperationNotFoundException(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $bus = new OperationBus(
+            registry: new OperationRegistry(),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+        );
+
+        $this->expectException(OperationNotFoundException::class);
+        $this->expectExceptionMessage('Operation "does.not.exist" is not registered.');
+
+        $bus->execute(new OperationRequest(
+            operation: 'does.not.exist',
+            input: [],
+            context: new ExecutionContext($this->createActor('user:1'), 'corr-missing'),
+        ));
+    }
+
+    public function testInMemoryIdempotencyStoreAvoidsDelimiterCollisionsAndAuditLoggerClears(): void
+    {
+        $store = new InMemoryIdempotencyStore();
+        $resultA = new OperationResult(data: ['source' => 'A']);
+        $resultB = new OperationResult(data: ['source' => 'B']);
+
+        $store->put('a:b', 'c', 'd', $resultA);
+        $store->put('a', 'b:c', 'd', $resultB);
+
+        self::assertSame($resultA, $store->get('a:b', 'c', 'd'));
+        self::assertSame($resultB, $store->get('a', 'b:c', 'd'));
+        self::assertNull($store->get('a', 'b', 'c:d'));
+
+        $auditLogger = new InMemoryAuditLogger();
+        self::assertNull($auditLogger->last());
+        self::assertSame([], $auditLogger->all());
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([
+                $this->createOperation(
+                    new OperationMetadata('ping', 'Ping', ['type' => 'object'], ['type' => 'object']),
+                    static fn(): OperationResult => new OperationResult(data: ['pong' => true]),
+                ),
+            ]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+        );
+
+        $bus->execute(new OperationRequest('ping', [], new ExecutionContext($this->createActor('u1'), 'c1')));
+        self::assertCount(1, $auditLogger->all());
+        $auditLogger->clear();
+        self::assertSame([], $auditLogger->all());
+        self::assertNull($auditLogger->last());
+    }
+
+    /**
+     * @param Closure(array<string, mixed>, ExecutionContext): OperationResult $handler
+     */
+    private function createOperation(OperationMetadata $metadata, Closure $handler): OperationInterface
+    {
+        return new readonly class ($metadata, $handler) implements OperationInterface {
+            /**
+             * @param Closure(array<string, mixed>, ExecutionContext): OperationResult $handler
+             */
+            public function __construct(
+                private OperationMetadata $metadata,
+                private Closure $handler,
+            ) {}
+
+            public function metadata(): OperationMetadata
+            {
+                return $this->metadata;
+            }
+
+            public function execute(array $input, ExecutionContext $context): OperationResult
+            {
+                return ($this->handler)($input, $context);
+            }
+        };
+    }
+
+    /**
+     * @param list<string> $scopes
+     */
+    private function createActor(
+        string $id,
+        ActorType $type = ActorType::Human,
+        array $scopes = [],
+        ?string $onBehalfOf = null,
+        ?string $sessionId = null,
+    ): ActorInterface {
+        return new readonly class ($id, $type, $scopes, $onBehalfOf, $sessionId) implements ActorInterface {
+            /**
+             * @param list<string> $scopes
+             */
+            public function __construct(
+                private string $id,
+                private ActorType $type,
+                private array $scopes,
+                private ?string $onBehalfOf,
+                private ?string $sessionId,
+            ) {}
+
+            public function id(): string
+            {
+                return $this->id;
+            }
+
+            public function type(): ActorType
+            {
+                return $this->type;
+            }
+
+            public function scopes(): array
+            {
+                return $this->scopes;
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return $this->onBehalfOf;
+            }
+
+            public function sessionId(): ?string
+            {
+                return $this->sessionId;
+            }
+        };
+    }
+
+    private function createFixedClock(DateTimeImmutable $fixed): ClockInterface
+    {
+        return new readonly class ($fixed) implements ClockInterface {
+            public function __construct(private DateTimeImmutable $fixed) {}
+
+            public function now(): DateTimeImmutable
+            {
+                return $this->fixed;
+            }
+        };
+    }
+}
