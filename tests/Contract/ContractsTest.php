@@ -7,6 +7,7 @@ namespace PhrameCms\Core\Tests\Contract;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
@@ -26,6 +27,7 @@ final class ContractsTest extends TestCase
             ContainerBuilderInterface::class,
             TaggedContainerInterface::class,
             ActorInterface::class,
+            DisplayableInterface::class,
             PolicyEnforcerInterface::class,
             AuditLoggerInterface::class,
             OperationInterface::class,
