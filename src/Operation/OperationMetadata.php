@@ -10,6 +10,7 @@ final readonly class OperationMetadata
      * @param array<string, mixed> $inputSchema
      * @param array<string, mixed> $outputSchema
      * @param list<string> $requiredPermissions
+     * @param list<string> $discoveryPermissionPatterns
      */
     public function __construct(
         public string $name,
@@ -19,5 +20,6 @@ final readonly class OperationMetadata
         public array $requiredPermissions = [],
         public bool $mutatesState = false,
         public bool $supportsDryRun = false,
+        public array $discoveryPermissionPatterns = [],
     ) {}
 }

@@ -11,6 +11,7 @@ use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
+use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Contract\TaggedContainerInterface;
@@ -29,6 +30,7 @@ final class ContractsTest extends TestCase
             ActorInterface::class,
             DisplayableInterface::class,
             PolicyEnforcerInterface::class,
+            OperationVisibilityEnforcerInterface::class,
             AuditLoggerInterface::class,
             OperationInterface::class,
             SchemaValidatorInterface::class,
@@ -43,5 +45,13 @@ final class ContractsTest extends TestCase
         $reflection = new ReflectionClass(TaggedContainerInterface::class);
 
         self::assertTrue($reflection->isSubclassOf(ContainerInterface::class));
+    }
+
+    public function testOperationVisibilityEnforcerExtendsPolicyEnforcerInterface(): void
+    {
+        $reflection = new ReflectionClass(OperationVisibilityEnforcerInterface::class);
+
+        self::assertTrue($reflection->isSubclassOf(PolicyEnforcerInterface::class));
+        self::assertTrue($reflection->hasMethod('canDiscover'));
     }
 }
