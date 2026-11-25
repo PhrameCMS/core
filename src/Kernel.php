@@ -9,12 +9,16 @@ use PhrameCms\Core\Audit\NullAuditLogger;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Container\ContainerBuilder;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Core\Event\EventDispatcher;
+use PhrameCms\Core\Event\EventSubscription;
+use PhrameCms\Core\Event\ListenerProvider;
 use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\CoreException;
 use PhrameCms\Core\Exception\MissingDependencyException;
@@ -25,6 +29,8 @@ use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PhrameCms\Core\Security\AllowAllPolicyEnforcer;
 use Psr\Clock\ClockInterface;
+use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\EventDispatcher\ListenerProviderInterface;
 
 final class Kernel
 {
@@ -51,9 +57,10 @@ final class Kernel
 
     /**
      * Boots the kernel idempotently using a two-phase lifecycle:
-     * 1. Registers core services (`Kernel`, `\Psr\Clock\ClockInterface`, `SchemaValidatorInterface`,
-     *    `IdempotencyStoreInterface`, `AuditLoggerInterface`, conditional dev-only
-     *    `PolicyEnforcerInterface` when `phramecms/user` is not installed, `OperationRegistry`
+     * 1. Registers core services (`Kernel`, `\Psr\Clock\ClockInterface`, `ListenerProviderInterface`
+     *    auto-discovering `phrame.event_subscriber`-tagged services, `EventDispatcherInterface`,
+     *    `SchemaValidatorInterface`, `IdempotencyStoreInterface`, `AuditLoggerInterface`, conditional
+     *    dev-only `PolicyEnforcerInterface` when `phramecms/user` is not installed, `OperationRegistry`
      *    auto-discovering `phrame.operation`-tagged services, and `OperationBus`) and invokes
      *    `register()` on all modules in dependency order.
      * 2. Builds the DI container and invokes `boot()` on all modules in dependency order.
@@ -79,6 +86,59 @@ final class Kernel
             $builder->singleton(self::class, fn(): self => $this);
             $builder->singleton(SystemClock::class, SystemClock::class);
             $builder->alias(ClockInterface::class, SystemClock::class);
+
+            $builder->singleton(
+                ListenerProvider::class,
+                static function (TaggedContainerInterface $container): ListenerProvider {
+                    $provider = new ListenerProvider();
+
+                    foreach ($container->tagged(EventSubscriberInterface::SERVICE_TAG) as $service) {
+                        if (!$service instanceof EventSubscriberInterface) {
+                            throw new CoreException(sprintf(
+                                'Service tagged "%s" must implement %s, got %s.',
+                                EventSubscriberInterface::SERVICE_TAG,
+                                EventSubscriberInterface::class,
+                                get_debug_type($service),
+                            ));
+                        }
+
+                        foreach ($service->subscriptions() as $subscription) {
+                            if (!$subscription instanceof EventSubscription) {
+                                throw new CoreException(sprintf(
+                                    'Event subscriber "%s" returned invalid subscription of type %s; expected %s.',
+                                    $service::class,
+                                    get_debug_type($subscription),
+                                    EventSubscription::class,
+                                ));
+                            }
+
+                            $callable = [$service, $subscription->method];
+
+                            if (!method_exists($service, $subscription->method) || !is_callable($callable)) {
+                                throw new CoreException(sprintf(
+                                    'Event subscriber "%s" does not define a public callable method "%s" for event "%s".',
+                                    $service::class,
+                                    $subscription->method,
+                                    $subscription->eventClass,
+                                ));
+                            }
+
+                            $provider->addListener($subscription->eventClass, $callable, $subscription->priority);
+                        }
+                    }
+
+                    return $provider;
+                },
+            );
+            $builder->alias(ListenerProviderInterface::class, ListenerProvider::class);
+
+            $builder->singleton(
+                EventDispatcher::class,
+                static fn(TaggedContainerInterface $container): EventDispatcher => new EventDispatcher(
+                    self::resolveTypedService($container, ListenerProviderInterface::class),
+                ),
+            );
+            $builder->alias(EventDispatcherInterface::class, EventDispatcher::class);
 
             $builder->singleton(JsonSchemaValidator::class, JsonSchemaValidator::class);
             $builder->alias(SchemaValidatorInterface::class, JsonSchemaValidator::class);

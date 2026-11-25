@@ -8,6 +8,7 @@ use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\DisplayableInterface;
+use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
@@ -29,6 +30,7 @@ final class ContractsTest extends TestCase
             TaggedContainerInterface::class,
             ActorInterface::class,
             DisplayableInterface::class,
+            EventSubscriberInterface::class,
             PolicyEnforcerInterface::class,
             OperationVisibilityEnforcerInterface::class,
             AuditLoggerInterface::class,
@@ -45,6 +47,11 @@ final class ContractsTest extends TestCase
         $reflection = new ReflectionClass(TaggedContainerInterface::class);
 
         self::assertTrue($reflection->isSubclassOf(ContainerInterface::class));
+    }
+
+    public function testEventSubscriberServiceTagConstant(): void
+    {
+        self::assertSame('phrame.event_subscriber', EventSubscriberInterface::SERVICE_TAG);
     }
 
     public function testOperationVisibilityEnforcerExtendsPolicyEnforcerInterface(): void

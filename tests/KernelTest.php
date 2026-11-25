@@ -5,18 +5,23 @@ declare(strict_types=1);
 namespace PhrameCms\Core\Tests;
 
 use DateTimeImmutable;
+use Closure;
 use PhrameCms\Core\Audit\InMemoryAuditLogger;
 use PhrameCms\Core\Audit\NullAuditLogger;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
+use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Contract\TaggedContainerInterface;
+use PhrameCms\Core\Event\EventDispatcher;
+use PhrameCms\Core\Event\EventSubscription;
+use PhrameCms\Core\Event\ListenerProvider;
 use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\CoreException;
 use PhrameCms\Core\Exception\MissingDependencyException;
@@ -31,10 +36,14 @@ use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Core\Security\AllowAllPolicyEnforcer;
+use PhrameCms\Core\Tests\Event\Fixture\ConcreteEvent;
+use PhrameCms\Core\Tests\Event\Fixture\SchemaAlterEvent;
 use PhrameCms\Core\Tests\Module\Fixture\RecordingModule;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
+use Psr\EventDispatcher\EventDispatcherInterface;
+use Psr\EventDispatcher\ListenerProviderInterface;
 use RuntimeException;
 use stdClass;
 
@@ -360,6 +369,376 @@ final class KernelTest extends TestCase
         $this->expectExceptionMessage('Service tagged "phrame.operation" must implement');
 
         $kernel->container()->get(OperationRegistry::class);
+    }
+
+    public function testRegistersEventBusSingletonsWithZeroModules(): void
+    {
+        $kernel = new Kernel();
+        $kernel->boot();
+
+        $container = $kernel->container();
+
+        self::assertTrue($container->has(ListenerProvider::class));
+        self::assertTrue($container->has(ListenerProviderInterface::class));
+        self::assertTrue($container->has(EventDispatcher::class));
+        self::assertTrue($container->has(EventDispatcherInterface::class));
+
+        $provider = $container->get(ListenerProviderInterface::class);
+        $dispatcher = $container->get(EventDispatcherInterface::class);
+
+        self::assertInstanceOf(ListenerProvider::class, $provider);
+        self::assertSame($provider, $container->get(ListenerProvider::class));
+        self::assertInstanceOf(EventDispatcher::class, $dispatcher);
+        self::assertSame($dispatcher, $container->get(EventDispatcher::class));
+
+        $event = new ConcreteEvent('noop');
+        self::assertSame($event, $dispatcher->dispatch($event));
+    }
+
+    public function testAutoDiscoversTaggedEventSubscribersWithPriorityAndFifoOrdering(): void
+    {
+        /** @var list<string> $trace */
+        $trace = [];
+        $record = static function (string $entry) use (&$trace): void {
+            $trace[] = $entry;
+        };
+
+        $subscriberA = new class ($record) implements EventSubscriberInterface {
+            /**
+             * @param Closure(string): void $record
+             */
+            public function __construct(private Closure $record) {}
+
+            public function subscriptions(): array
+            {
+                return [
+                    new EventSubscription(ConcreteEvent::class, 'onDefaultFirst'),
+                    new EventSubscription(ConcreteEvent::class, 'onHigh', 100),
+                ];
+            }
+
+            public function onDefaultFirst(ConcreteEvent $event): void
+            {
+                ($this->record)('A:default:' . $event->name);
+            }
+
+            public function onHigh(ConcreteEvent $event): void
+            {
+                ($this->record)('A:high:' . $event->name);
+            }
+        };
+
+        $subscriberB = new class ($record) implements EventSubscriberInterface {
+            /**
+             * @param Closure(string): void $record
+             */
+            public function __construct(private Closure $record) {}
+
+            public function subscriptions(): array
+            {
+                return [
+                    new EventSubscription(ConcreteEvent::class, 'onLow', -10),
+                    new EventSubscription(ConcreteEvent::class, 'onDefaultSecond', 0),
+                ];
+            }
+
+            public function onLow(ConcreteEvent $event): void
+            {
+                ($this->record)('B:low:' . $event->name);
+            }
+
+            public function onDefaultSecond(ConcreteEvent $event): void
+            {
+                ($this->record)('B:default:' . $event->name);
+            }
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'sub-a',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($subscriberA): void {
+                    $builder->singleton('sub.a', static fn(): EventSubscriberInterface => $subscriberA, [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+            new RecordingModule(
+                name: 'sub-b',
+                dependencies: ['sub-a'],
+                onRegister: static function (ContainerBuilderInterface $builder) use ($subscriberB): void {
+                    $builder->singleton('sub.b', static fn(): EventSubscriberInterface => $subscriberB, [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+        // Idempotent second boot must not re-register listeners or replace singletons.
+        $dispatcherFirst = $kernel->container()->get(EventDispatcherInterface::class);
+        $providerFirst = $kernel->container()->get(ListenerProviderInterface::class);
+        $kernel->boot();
+
+        $dispatcher = $kernel->container()->get(EventDispatcherInterface::class);
+        self::assertInstanceOf(EventDispatcherInterface::class, $dispatcher);
+        self::assertSame($dispatcherFirst, $dispatcher);
+        self::assertSame($providerFirst, $kernel->container()->get(ListenerProviderInterface::class));
+
+        $dispatcher->dispatch(new ConcreteEvent('fired'));
+
+        self::assertSame(
+            ['A:high:fired', 'A:default:fired', 'B:default:fired', 'B:low:fired'],
+            $trace,
+        );
+    }
+
+    public function testTaggedEventSubscribersMutateAlterEventAndRespectStopPropagation(): void
+    {
+        $alterSubscriber = new class implements EventSubscriberInterface {
+            public function subscriptions(): array
+            {
+                return [
+                    new EventSubscription(SchemaAlterEvent::class, 'addTitle', 50),
+                    new EventSubscription(SchemaAlterEvent::class, 'addSlugAndStop', 20),
+                    new EventSubscription(SchemaAlterEvent::class, 'shouldNotRun', 10),
+                ];
+            }
+
+            public function addTitle(SchemaAlterEvent $event): void
+            {
+                $event->fields['title'] = ['type' => 'string'];
+                $event->trace[] = 'title';
+            }
+
+            public function addSlugAndStop(SchemaAlterEvent $event): void
+            {
+                $event->fields['slug'] = ['type' => 'string'];
+                $event->trace[] = 'slug-stop';
+                $event->stopPropagation();
+            }
+
+            public function shouldNotRun(SchemaAlterEvent $event): void
+            {
+                $event->fields['ignored'] = ['type' => 'boolean'];
+                $event->trace[] = 'ignored';
+            }
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'alter-module',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($alterSubscriber): void {
+                    $builder->singleton('sub.alter', static fn(): EventSubscriberInterface => $alterSubscriber, [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+        $dispatcher = $kernel->container()->get(EventDispatcherInterface::class);
+        self::assertInstanceOf(EventDispatcherInterface::class, $dispatcher);
+
+        $event = new SchemaAlterEvent('article');
+        $result = $dispatcher->dispatch($event);
+
+        self::assertSame($event, $result);
+        self::assertTrue($result->isPropagationStopped());
+        self::assertSame(['title', 'slug-stop'], $result->trace);
+        self::assertSame(
+            [
+                'title' => ['type' => 'string'],
+                'slug' => ['type' => 'string'],
+            ],
+            $result->fields,
+        );
+    }
+
+    public function testRejectsInvalidServiceTaggedAsEventSubscriber(): void
+    {
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'bad-subscriber',
+                onRegister: static function (ContainerBuilderInterface $builder): void {
+                    $builder->singleton('sub.invalid', static fn(): stdClass => new stdClass(), [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+
+        $this->expectException(CoreException::class);
+        $this->expectExceptionMessage('Service tagged "phrame.event_subscriber" must implement');
+
+        $kernel->container()->get(ListenerProviderInterface::class);
+    }
+
+    public function testRejectsInvalidSubscriptionEntryReturnedBySubscriber(): void
+    {
+        $badSubscriber = new class implements EventSubscriberInterface {
+            /**
+             * @return list<EventSubscription>
+             */
+            public function subscriptions(): array
+            {
+                /** @phpstan-ignore return.type */
+                return ['not-an-event-subscription'];
+            }
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'bad-subscription-entry',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($badSubscriber): void {
+                    $builder->singleton('sub.bad-entry', static fn(): EventSubscriberInterface => $badSubscriber, [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+
+        $this->expectException(CoreException::class);
+        $this->expectExceptionMessage('returned invalid subscription of type string; expected ' . EventSubscription::class);
+
+        $kernel->container()->get(ListenerProviderInterface::class);
+    }
+
+    public function testRejectsSubscriberWithMissingMethod(): void
+    {
+        $missingMethodSubscriber = new class implements EventSubscriberInterface {
+            public function subscriptions(): array
+            {
+                return [new EventSubscription(ConcreteEvent::class, 'doesNotExist')];
+            }
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'missing-method',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($missingMethodSubscriber): void {
+                    $builder->singleton('sub.missing', static fn(): EventSubscriberInterface => $missingMethodSubscriber, [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+
+        $this->expectException(CoreException::class);
+        $this->expectExceptionMessage('does not define a public callable method "doesNotExist" for event "' . ConcreteEvent::class . '"');
+
+        $kernel->container()->get(ListenerProviderInterface::class);
+    }
+
+    public function testRejectsSubscriberWithOnlyMagicCallMethod(): void
+    {
+        $magicSubscriber = new class implements EventSubscriberInterface {
+            public function subscriptions(): array
+            {
+                return [new EventSubscription(ConcreteEvent::class, 'virtualHandler')];
+            }
+
+            /**
+             * @param list<mixed> $arguments
+             */
+            public function __call(string $name, array $arguments): void {}
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'magic-method',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($magicSubscriber): void {
+                    $builder->singleton('sub.magic', static fn(): EventSubscriberInterface => $magicSubscriber, [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+
+        $this->expectException(CoreException::class);
+        $this->expectExceptionMessage('does not define a public callable method "virtualHandler"');
+
+        $kernel->container()->get(ListenerProviderInterface::class);
+    }
+
+    public function testRejectsSubscriberWithNonPublicMethod(): void
+    {
+        $privateMethodSubscriber = new class implements EventSubscriberInterface {
+            public function subscriptions(): array
+            {
+                return [new EventSubscription(ConcreteEvent::class, 'onSecret')];
+            }
+
+            /** @phpstan-ignore method.unused */
+            private function onSecret(ConcreteEvent $event): void {}
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'private-method',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($privateMethodSubscriber): void {
+                    $builder->singleton('sub.private', static fn(): EventSubscriberInterface => $privateMethodSubscriber, [EventSubscriberInterface::SERVICE_TAG]);
+                },
+            ),
+        ]);
+
+        $kernel->boot();
+
+        $this->expectException(CoreException::class);
+        $this->expectExceptionMessage('does not define a public callable method "onSecret"');
+
+        $kernel->container()->get(ListenerProviderInterface::class);
+    }
+
+    public function testModuleCanOverrideDefaultListenerProviderAndEventDispatcher(): void
+    {
+        $customProvider = new class implements ListenerProviderInterface {
+            public bool $called = false;
+
+            /**
+             * @return list<callable>
+             */
+            public function getListenersForEvent(object $event): array
+            {
+                $this->called = true;
+
+                return [];
+            }
+        };
+
+        $kernelWithCustomProvider = new Kernel([
+            new RecordingModule(
+                name: 'provider-override',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($customProvider): void {
+                    $builder->singleton(ListenerProviderInterface::class, static fn(): ListenerProviderInterface => $customProvider);
+                },
+            ),
+        ]);
+
+        $kernelWithCustomProvider->boot();
+        $dispatcher = $kernelWithCustomProvider->container()->get(EventDispatcherInterface::class);
+        self::assertInstanceOf(EventDispatcher::class, $dispatcher);
+        $dispatcher->dispatch(new ConcreteEvent('custom-provider'));
+        self::assertTrue($customProvider->called);
+
+        $customDispatcher = new class implements EventDispatcherInterface {
+            public int $dispatched = 0;
+
+            public function dispatch(object $event): object
+            {
+                ++$this->dispatched;
+
+                return $event;
+            }
+        };
+
+        $kernelWithCustomDispatcher = new Kernel([
+            new RecordingModule(
+                name: 'dispatcher-override',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($customDispatcher): void {
+                    $builder->singleton(EventDispatcherInterface::class, static fn(): EventDispatcherInterface => $customDispatcher);
+                },
+            ),
+        ]);
+
+        $kernelWithCustomDispatcher->boot();
+        $resolvedDispatcher = $kernelWithCustomDispatcher->container()->get(EventDispatcherInterface::class);
+        self::assertSame($customDispatcher, $resolvedDispatcher);
+        $resolvedDispatcher->dispatch(new ConcreteEvent('custom-dispatcher'));
+        self::assertSame(1, $customDispatcher->dispatched);
     }
 
     /**
