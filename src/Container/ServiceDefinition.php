@@ -14,5 +14,6 @@ final readonly class ServiceDefinition
     public function __construct(
         public Closure|string $factory,
         public bool $shared,
+        public bool $autowire = false,
     ) {}
 }

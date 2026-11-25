@@ -53,6 +53,15 @@ final class ContainerBuilder implements ContainerBuilderInterface
         ];
     }
 
+    /**
+     * @param class-string $class
+     * @param list<string> $tags
+     */
+    public function autowire(string $class, array $tags = [], bool $shared = true): void
+    {
+        $this->registerDefinition($class, $class, $shared, $tags, autowire: true);
+    }
+
     public function build(): Container
     {
         $sortedTags = [];
@@ -83,10 +92,24 @@ final class ContainerBuilder implements ContainerBuilderInterface
      */
     private function register(string $id, callable|string $factory, bool $shared, array $tags): void
     {
+        $this->registerDefinition($id, self::normalizeFactory($factory), $shared, $tags, autowire: false);
+    }
+
+    /**
+     * @param list<string> $tags
+     */
+    private function registerDefinition(
+        string $id,
+        Closure|string $factory,
+        bool $shared,
+        array $tags,
+        bool $autowire,
+    ): void {
         unset($this->aliases[$id]);
         $this->definitions[$id] = new ServiceDefinition(
-            factory: self::normalizeFactory($factory),
+            factory: $factory,
             shared: $shared,
+            autowire: $autowire,
         );
 
         foreach ($tags as $tag) {

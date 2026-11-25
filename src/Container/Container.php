@@ -9,6 +9,9 @@ use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Exception\NotFoundException;
 use Psr\Container\ContainerExceptionInterface;
+use ReflectionClass;
+use ReflectionNamedType;
+use ReflectionParameter;
 use Throwable;
 
 final class Container implements TaggedContainerInterface
@@ -96,6 +99,42 @@ final class Container implements TaggedContainerInterface
         return $services;
     }
 
+    public function getTyped(string $id, string $type): object
+    {
+        $service = $this->get($id);
+
+        if (!$service instanceof $type) {
+            throw new ContainerException(sprintf(
+                'Service "%s" must be an instance of %s, got %s.',
+                $id,
+                $type,
+                get_debug_type($service),
+            ));
+        }
+
+        return $service;
+    }
+
+    public function taggedAs(string $tag, string $type): array
+    {
+        $services = [];
+
+        foreach ($this->tagged($tag) as $service) {
+            if (!$service instanceof $type) {
+                throw new ContainerException(sprintf(
+                    'Service tagged "%s" must be an instance of %s, got %s.',
+                    $tag,
+                    $type,
+                    get_debug_type($service),
+                ));
+            }
+
+            $services[] = $service;
+        }
+
+        return $services;
+    }
+
     private function resolveAlias(string $id): string
     {
         $current = $id;
@@ -119,6 +158,10 @@ final class Container implements TaggedContainerInterface
         $factory = $definition->factory;
 
         if (is_string($factory)) {
+            if ($definition->autowire) {
+                return $this->autowireInstantiate($id, $factory);
+            }
+
             if (!class_exists($factory)) {
                 throw new ContainerException(
                     sprintf('Service "%s" references unknown class "%s".', $id, $factory),
@@ -149,6 +192,79 @@ final class Container implements TaggedContainerInterface
                 $e,
             );
         }
+    }
+
+    private function autowireInstantiate(string $id, string $class): object
+    {
+        if (!class_exists($class) && !interface_exists($class)) {
+            throw new ContainerException(sprintf(
+                'Cannot autowire unknown class "%s".',
+                $class,
+            ));
+        }
+
+        $reflection = new ReflectionClass($class);
+
+        if (!$reflection->isInstantiable()) {
+            throw new ContainerException(sprintf(
+                'Cannot autowire non-instantiable class or interface "%s".',
+                $class,
+            ));
+        }
+
+        $constructor = $reflection->getConstructor();
+
+        if ($constructor === null) {
+            return $reflection->newInstance();
+        }
+
+        $arguments = [];
+
+        foreach ($constructor->getParameters() as $parameter) {
+            $arguments[] = $this->resolveAutowireParameter($class, $parameter);
+        }
+
+        try {
+            return $reflection->newInstanceArgs($arguments);
+        } catch (ContainerExceptionInterface $e) {
+            throw $e;
+        } catch (Throwable $e) {
+            throw new ContainerException(
+                sprintf('Failed to autowire service "%s" (%s): %s', $id, $class, $e->getMessage()),
+                0,
+                $e,
+            );
+        }
+    }
+
+    private function resolveAutowireParameter(string $class, ReflectionParameter $parameter): mixed
+    {
+        $type = $parameter->getType();
+
+        if ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
+            $paramType = $type->getName();
+
+            if ($this->has($paramType)) {
+                return $this->get($paramType);
+            }
+        }
+
+        if ($parameter->isDefaultValueAvailable()) {
+            return $parameter->getDefaultValue();
+        }
+
+        if ($type !== null && $parameter->allowsNull()) {
+            return null;
+        }
+
+        $expectedType = $type === null ? 'untyped' : (string) $type;
+
+        throw new ContainerException(sprintf(
+            'Cannot autowire "%s": parameter "$%s" (type: %s) cannot be resolved from the container and has no default value.',
+            $class,
+            $parameter->getName(),
+            $expectedType,
+        ));
     }
 
     /**

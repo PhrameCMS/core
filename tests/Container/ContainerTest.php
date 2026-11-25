@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhrameCms\Core\Tests\Container;
 
+use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Container\Container;
 use PhrameCms\Core\Container\ContainerBuilder;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
@@ -12,10 +13,21 @@ use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Exception\NotFoundException;
 use PhrameCms\Core\Tests\Container\Fixture\AbstractService;
+use PhrameCms\Core\Tests\Container\Fixture\AutowiredConsumer;
+use PhrameCms\Core\Tests\Container\Fixture\CycleAlpha;
+use PhrameCms\Core\Tests\Container\Fixture\CycleBeta;
+use PhrameCms\Core\Tests\Container\Fixture\IntersectionRequiredService;
+use PhrameCms\Core\Tests\Container\Fixture\NoConstructorService;
+use PhrameCms\Core\Tests\Container\Fixture\NullableNoDefaultConsumer;
+use PhrameCms\Core\Tests\Container\Fixture\PrivateConstructorService;
 use PhrameCms\Core\Tests\Container\Fixture\RequiredArgService;
 use PhrameCms\Core\Tests\Container\Fixture\SampleService;
 use PhrameCms\Core\Tests\Container\Fixture\StaticFactory;
+use PhrameCms\Core\Tests\Container\Fixture\ThrowingConstructorService;
+use PhrameCms\Core\Tests\Container\Fixture\UnionRequiredService;
+use PhrameCms\Core\Tests\Container\Fixture\UntypedRequiredService;
 use PHPUnit\Framework\TestCase;
+use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
 use Psr\Container\NotFoundExceptionInterface;
@@ -475,6 +487,252 @@ final class ContainerTest extends TestCase
             self::fail('Expected CircularDependencyException for service cycle with numeric-string ID.');
         } catch (CircularDependencyException $e) {
             self::assertSame(['svc.alpha', '300', 'svc.alpha'], $e->cycle());
+        }
+    }
+
+    public function testGetTypedResolvesMatchingTypeAndAliasesWithoutCasts(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton('sample', SampleService::class);
+        $builder->singleton(SystemClock::class, SystemClock::class);
+        $builder->alias(ClockInterface::class, SystemClock::class);
+
+        $container = $builder->build();
+
+        $sample = $container->getTyped('sample', SampleService::class);
+        self::assertSame(1, $sample->sequence);
+
+        $clock = $container->getTyped(ClockInterface::class, ClockInterface::class);
+        self::assertInstanceOf(SystemClock::class, $clock);
+        self::assertGreaterThan(0, $clock->now()->getTimestamp());
+    }
+
+    public function testGetTypedThrowsNotFoundAndContainerExceptionOnMismatch(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton('wrong.object', static fn(): stdClass => new stdClass());
+        $builder->singleton('scalar.value', static fn(): string => 'hello');
+        $builder->singleton('null.value', static fn(): null => null);
+
+        $container = $builder->build();
+
+        try {
+            $container->getTyped('missing.typed', SampleService::class);
+            self::fail('Expected NotFoundException for missing typed service.');
+        } catch (NotFoundException $e) {
+            self::assertSame('missing.typed', $e->serviceId());
+        }
+
+        foreach ([
+            'wrong.object' => 'stdClass',
+            'scalar.value' => 'string',
+            'null.value' => 'null',
+        ] as $id => $expectedDebugType) {
+            try {
+                $container->getTyped($id, SampleService::class);
+                self::fail(sprintf('Expected ContainerException for "%s".', $id));
+            } catch (ContainerException $e) {
+                self::assertStringContainsString($id, $e->getMessage());
+                self::assertStringContainsString(SampleService::class, $e->getMessage());
+                self::assertStringContainsString($expectedDebugType, $e->getMessage());
+            }
+        }
+    }
+
+    public function testTaggedAsReturnsTypedListInPriorityAndFifoOrder(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton('s.low', SampleService::class);
+        $builder->singleton('s.default1', SampleService::class, ['samples']);
+        $builder->singleton('s.default2', SampleService::class, ['samples']);
+        $builder->singleton('s.high', SampleService::class);
+
+        $builder->tag('s.low', 'samples', -5);
+        $builder->tag('s.high', 'samples', 20);
+
+        $container = $builder->build();
+
+        self::assertSame([], $container->taggedAs('nonexistent.tag', SampleService::class));
+
+        $services = $container->taggedAs('samples', SampleService::class);
+        self::assertCount(4, $services);
+        // Resolution order follows descending priority (high, default1, default2, low).
+        self::assertSame([1, 2, 3, 4], array_map(static fn(SampleService $s): int => $s->sequence, $services));
+        self::assertSame($container->getTyped('s.high', SampleService::class), $services[0]);
+        self::assertSame($container->getTyped('s.default1', SampleService::class), $services[1]);
+        self::assertSame($container->getTyped('s.default2', SampleService::class), $services[2]);
+        self::assertSame($container->getTyped('s.low', SampleService::class), $services[3]);
+    }
+
+    public function testTaggedAsThrowsContainerExceptionOnTypeMismatch(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton('good', SampleService::class, ['mixed']);
+        $builder->singleton('bad', static fn(): stdClass => new stdClass(), ['mixed']);
+
+        $container = $builder->build();
+
+        $this->expectException(ContainerException::class);
+        $this->expectExceptionMessage('Service tagged "mixed" must be an instance of ' . SampleService::class . ', got stdClass.');
+
+        $container->taggedAs('mixed', SampleService::class);
+    }
+
+    public function testAutowireZeroArgNoConstructorSharedNonSharedAndAliasOverride(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->alias(NoConstructorService::class, 'stale.alias');
+        $builder->autowire(NoConstructorService::class, ['no.ctor']);
+        $builder->autowire(SampleService::class, ['samples'], shared: false);
+
+        $container = $builder->build();
+
+        $noCtor1 = $container->getTyped(NoConstructorService::class, NoConstructorService::class);
+        $noCtor2 = $container->getTyped(NoConstructorService::class, NoConstructorService::class);
+        self::assertSame($noCtor1, $noCtor2);
+        self::assertSame('no-ctor', $noCtor1->tag);
+        self::assertSame([$noCtor1], $container->taggedAs('no.ctor', NoConstructorService::class));
+
+        $sample1 = $container->getTyped(SampleService::class, SampleService::class);
+        $sample2 = $container->getTyped(SampleService::class, SampleService::class);
+        self::assertNotSame($sample1, $sample2);
+        self::assertSame(1, $sample1->sequence);
+        self::assertSame(2, $sample2->sequence);
+
+        $taggedSamples = $container->taggedAs('samples', SampleService::class);
+        self::assertCount(1, $taggedSamples);
+        self::assertSame(3, $taggedSamples[0]->sequence);
+    }
+
+    public function testAutowireResolvesDependenciesAliasesOptionalDefaultsAndNullables(): void
+    {
+        $builder = new ContainerBuilder();
+        // Builtin scalar service IDs must never be resolved for scalar constructor params.
+        $builder->singleton('string', static fn(): string => 'decoy-scalar');
+        $builder->singleton(SystemClock::class, SystemClock::class);
+        $builder->alias(ClockInterface::class, SystemClock::class);
+        $builder->autowire(SampleService::class);
+        $builder->autowire(NoConstructorService::class);
+        $builder->autowire(AutowiredConsumer::class, ['consumers']);
+        $builder->alias('consumer.alias', AutowiredConsumer::class);
+
+        $container = $builder->build();
+
+        $consumer = $container->getTyped(AutowiredConsumer::class, AutowiredConsumer::class);
+        self::assertSame($consumer, $container->getTyped('consumer.alias', AutowiredConsumer::class));
+        self::assertSame([$consumer], $container->taggedAs('consumers', AutowiredConsumer::class));
+        self::assertSame($container->getTyped(ClockInterface::class, ClockInterface::class), $consumer->clock);
+        self::assertSame($container->getTyped(SampleService::class, SampleService::class), $consumer->sample);
+        self::assertSame($container->getTyped(NoConstructorService::class, NoConstructorService::class), $consumer->optionalService);
+        self::assertNull($consumer->nullableUnregistered);
+        self::assertSame('default-label', $consumer->label);
+        self::assertNull($consumer->nullableScalar);
+    }
+
+    public function testAutowirePassesNullForNullableParametersWithoutDefaults(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->autowire(NullableNoDefaultConsumer::class);
+
+        $container = $builder->build();
+
+        $consumer = $container->getTyped(NullableNoDefaultConsumer::class, NullableNoDefaultConsumer::class);
+        self::assertNull($consumer->optionalService);
+        self::assertNull($consumer->optionalLabel);
+        self::assertNull($consumer->nullableUnion);
+    }
+
+    public function testAutowireDetectsCircularDependencies(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->autowire(CycleAlpha::class);
+        $builder->autowire(CycleBeta::class);
+
+        $container = $builder->build();
+
+        try {
+            $container->getTyped(CycleAlpha::class, CycleAlpha::class);
+            self::fail('Expected CircularDependencyException for autowired cycle.');
+        } catch (CircularDependencyException $e) {
+            self::assertSame([CycleAlpha::class, CycleBeta::class, CycleAlpha::class], $e->cycle());
+        }
+    }
+
+    public function testAutowireFailsClearlyForUnresolvableRequiredParameters(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->autowire(AutowiredConsumer::class);
+        $builder->autowire(RequiredArgService::class);
+        $builder->autowire(UnionRequiredService::class);
+        $builder->autowire(IntersectionRequiredService::class);
+        $builder->autowire(UntypedRequiredService::class);
+
+        $container = $builder->build();
+
+        $cases = [
+            [AutowiredConsumer::class, '$clock', ClockInterface::class],
+            [RequiredArgService::class, '$name', 'string'],
+            [UnionRequiredService::class, '$dependency', SampleService::class . '|' . NoConstructorService::class],
+            [IntersectionRequiredService::class, '$dependency', 'Countable&Iterator'],
+            [UntypedRequiredService::class, '$untyped', 'untyped'],
+        ];
+
+        foreach ($cases as [$class, $paramName, $expectedType]) {
+            try {
+                $container->get($class);
+                self::fail(sprintf('Expected ContainerException for autowiring "%s".', $class));
+            } catch (ContainerException $e) {
+                self::assertStringContainsString($class, $e->getMessage());
+                self::assertStringContainsString($paramName, $e->getMessage());
+                self::assertStringContainsString($expectedType, $e->getMessage());
+            }
+        }
+    }
+
+    public function testAutowireRejectsUnknownAndNonInstantiableClassesAndInterfaces(): void
+    {
+        $builder = new ContainerBuilder();
+        /** @phpstan-ignore argument.type */
+        $builder->autowire('PhrameCms\\Core\\Tests\\Container\\UnknownAutowiredClass');
+        $builder->autowire(ClockInterface::class);
+        $builder->autowire(AbstractService::class);
+        $builder->autowire(PrivateConstructorService::class);
+
+        $container = $builder->build();
+
+        try {
+            $container->get('PhrameCms\\Core\\Tests\\Container\\UnknownAutowiredClass');
+            self::fail('Expected ContainerException for unknown class.');
+        } catch (ContainerException $e) {
+            self::assertStringContainsString('Cannot autowire unknown class', $e->getMessage());
+        }
+
+        foreach ([ClockInterface::class, AbstractService::class, PrivateConstructorService::class] as $nonInstantiable) {
+            try {
+                $container->get($nonInstantiable);
+                self::fail(sprintf('Expected ContainerException for non-instantiable "%s".', $nonInstantiable));
+            } catch (ContainerException $e) {
+                self::assertStringContainsString('Cannot autowire non-instantiable class or interface', $e->getMessage());
+                self::assertStringContainsString($nonInstantiable, $e->getMessage());
+            }
+        }
+    }
+
+    public function testAutowireWrapsConstructorExceptionInContainerException(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->autowire(SampleService::class);
+        $builder->autowire(ThrowingConstructorService::class);
+
+        $container = $builder->build();
+
+        try {
+            $container->getTyped(ThrowingConstructorService::class, ThrowingConstructorService::class);
+            self::fail('Expected ContainerException when autowired constructor throws.');
+        } catch (ContainerException $e) {
+            self::assertStringContainsString('Failed to autowire service', $e->getMessage());
+            self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
+            self::assertSame('constructor exploded', $e->getPrevious()->getMessage());
         }
     }
 }
