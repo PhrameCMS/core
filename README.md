@@ -16,9 +16,9 @@ The tiny micro-kernel of **PhrameCMS** — an AI-first, API-native, modular PHP 
 
 ## Explicitly Out of Scope
 
-- Database connections or SQL queries (see [`phramecms/database`](https://git.itsup.dk/PhrameCMS/database))
-- Configuration persistence or import/export (see [`phramecms/config`](https://git.itsup.dk/PhrameCMS/config))
-- HTTP request/response handling or routing (see [`phramecms/routing`](https://git.itsup.dk/PhrameCMS/routing))
+- Database connections or SQL queries (see [`phramecms/database`](https://github.com/PhrameCMS/database))
+- Configuration persistence or import/export (see [`phramecms/config`](https://github.com/PhrameCMS/config))
+- HTTP request/response handling or routing (see [`phramecms/routing`](https://github.com/PhrameCMS/routing))
 - Entities, fields, users, REST API, MCP, or CLI (each is its own module)
 
 ## Dependencies
@@ -28,4 +28,4 @@ The tiny micro-kernel of **PhrameCMS** — an AI-first, API-native, modular PHP 
 
 ## Ecosystem
 
-Part of the [PhrameCMS](https://git.itsup.dk/org/PhrameCMS) multi-repo suite. See [`PhrameCMS/cms`](https://git.itsup.dk/PhrameCMS/cms) for the starter distribution, architecture docs, and cross-module integration tests.
+Part of the [PhrameCMS](https://github.com/PhrameCMS) multi-repo suite. See [`PhrameCMS/cms`](https://github.com/PhrameCMS/cms) for the starter distribution, architecture docs, and cross-module integration tests.

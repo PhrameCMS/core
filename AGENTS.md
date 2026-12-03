@@ -1,6 +1,6 @@
 # AGENTS.md — `phramecms/core`
 
-> Shared ecosystem rules: [`PhrameCMS/cms/docs/agentic-workflow.md`](https://git.itsup.dk/PhrameCMS/cms/src/branch/main/docs/agentic-workflow.md)
+> Shared ecosystem rules: [`PhrameCMS/cms/docs/agentic-workflow.md`](https://github.com/PhrameCMS/cms/blob/main/docs/agentic-workflow.md)
 
 ## Module Purpose
 `phramecms/core` is the **tiny micro-kernel** of PhrameCMS. It provides ONLY:
@@ -24,7 +24,7 @@ NEVER add the following to `phramecms/core`:
 - Follow PER-CS coding style and PHPStan max level with zero baseline suppressions unless justified in a comment.
 
 ## Workflow & Verification
-1. Work ONLY on issues labeled `status/ready` (and `agent/autonomous` for unattended runs) with zero open Forgejo blockers.
+1. Work ONLY on issues labeled `status/ready` (and `agent/autonomous` for unattended runs) with zero open GitHub issue blockers.
 2. Claim the issue by switching to `status/in-progress` and posting a short claim comment.
 3. Branch from `main`: `feat/issue-<id>-<short-slug>` (or `fix/`, `docs/`, `chore/`).
 4. Run `composer check` (lint + PHPStan + CS check + PHPUnit) before pushing.
