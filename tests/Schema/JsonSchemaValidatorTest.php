@@ -356,4 +356,424 @@ final class JsonSchemaValidatorTest extends TestCase
         self::assertSame('/title', $result->errors[0]->path);
         self::assertSame('type', $result->errors[0]->keyword);
     }
+
+    public function testValidatesConstWithStrictJsonValueSemantics(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'flagTrue' => ['const' => true],
+                'flagFalse' => ['const' => false],
+                'nil' => ['const' => null],
+                'num' => ['const' => 1],
+                'largeInt' => ['const' => 9007199254740992],
+                'list' => ['const' => [1, 2]],
+                'map' => ['const' => ['a' => 1, 'b' => 2]],
+            ],
+        ];
+
+        $stdMap = new stdClass();
+        $stdMap->b = 2;
+        $stdMap->a = 1;
+
+        self::assertTrue($this->validator->validate([
+            'flagTrue' => true,
+            'flagFalse' => false,
+            'nil' => null,
+            'num' => 1,
+            'largeInt' => 9007199254740992,
+            'list' => [1, 2],
+            'map' => ['b' => 2, 'a' => 1],
+        ], $schema)->isValid());
+
+        self::assertTrue($this->validator->validate([
+            'num' => 1.0,
+            'list' => [1.0, 2.0],
+            'map' => $stdMap,
+        ], $schema)->isValid());
+
+        $mismatch = $this->validator->validate([
+            'flagTrue' => 1,
+            'flagFalse' => 0,
+            'nil' => false,
+            'num' => true,
+            'largeInt' => 9007199254740993,
+            'list' => [2, 1],
+            'map' => ['a' => 1, 'b' => 3],
+        ], $schema);
+
+        self::assertFalse($mismatch->isValid());
+        self::assertSame([
+            '/flagTrue',
+            '/flagFalse',
+            '/nil',
+            '/num',
+            '/largeInt',
+            '/list',
+            '/map',
+        ], array_map(static fn($e): string => $e->path, $mismatch->errors));
+
+        foreach ($mismatch->errors as $error) {
+            self::assertSame('const', $error->keyword);
+            self::assertSame('Value must equal the required constant.', $error->message);
+        }
+
+        // Root-level const check produces empty JSON Pointer path.
+        $rootResult = $this->validator->validate(['a' => 2], ['const' => ['a' => 1]]);
+        self::assertFalse($rootResult->isValid());
+        self::assertCount(1, $rootResult->errors);
+        self::assertSame('', $rootResult->errors[0]->path);
+        self::assertSame('const', $rootResult->errors[0]->keyword);
+    }
+
+    public function testValidatesAllOfAcrossObjectsPrimitivesNestedAndBooleanSubschemas(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'code' => [
+                    'type' => 'string',
+                    'allOf' => [
+                        ['minLength' => 3],
+                        ['pattern' => '^[a-z]+$'],
+                    ],
+                ],
+                'age' => [
+                    'type' => 'integer',
+                    'allOf' => [
+                        ['minimum' => 18],
+                        ['maximum' => 65],
+                    ],
+                ],
+                'a/b~c' => [
+                    'type' => 'string',
+                ],
+            ],
+            'allOf' => [
+                ['required' => ['code']],
+                [
+                    'allOf' => [
+                        [
+                            'properties' => [
+                                'a/b~c' => ['minLength' => 2],
+                            ],
+                        ],
+                    ],
+                ],
+                true,
+            ],
+        ];
+
+        self::assertTrue($this->validator->validate([
+            'code' => 'abc',
+            'age' => 30,
+            'a/b~c' => 'ok',
+        ], $schema)->isValid());
+
+        $failed = $this->validator->validate([
+            'code' => 'A1',
+            'age' => 12,
+            'a/b~c' => 'x',
+        ], $schema);
+
+        self::assertFalse($failed->isValid());
+        self::assertSame([
+            ['/code', 'minLength'],
+            ['/code', 'pattern'],
+            ['/age', 'minimum'],
+            ['/a~1b~0c', 'minLength'],
+        ], array_map(static fn($e): array => [$e->path, $e->keyword], $failed->errors));
+
+        $missingRequired = $this->validator->validate(['age' => 70], $schema);
+        self::assertFalse($missingRequired->isValid());
+        self::assertSame([
+            ['/age', 'maximum'],
+            ['/code', 'required'],
+        ], array_map(static fn($e): array => [$e->path, $e->keyword], $missingRequired->errors));
+
+        // Boolean false subschema inside allOf fails with keyword 'allOf'.
+        $falseSubschema = $this->validator->validate(
+            ['blocked' => 'value'],
+            [
+                'type' => 'object',
+                'properties' => [
+                    'blocked' => ['allOf' => [true, false]],
+                ],
+            ],
+        );
+        self::assertFalse($falseSubschema->isValid());
+        self::assertCount(1, $falseSubschema->errors);
+        self::assertSame('/blocked', $falseSubschema->errors[0]->path);
+        self::assertSame('allOf', $falseSubschema->errors[0]->keyword);
+        self::assertSame('Value is disallowed by subschema.', $falseSubschema->errors[0]->message);
+
+        // Non-array allOf is safely ignored.
+        self::assertTrue($this->validator->validate(['x' => 1], ['allOf' => 'not-an-array'])->isValid());
+    }
+
+    public function testValidatesIfThenElseSemanticsAndDoesNotEmitIfErrors(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'mode' => ['type' => 'string'],
+                'endpoint' => ['type' => 'string'],
+                'port' => ['type' => 'integer'],
+                'value' => [
+                    'if' => ['type' => 'string'],
+                    'then' => ['minLength' => 3],
+                    'else' => ['type' => 'integer', 'minimum' => 1],
+                ],
+            ],
+            'if' => [
+                'properties' => [
+                    'mode' => ['const' => 'remote'],
+                ],
+                'required' => ['mode'],
+            ],
+            'then' => [
+                'required' => ['endpoint'],
+                'properties' => [
+                    'endpoint' => ['pattern' => '^https://'],
+                ],
+            ],
+            'else' => [
+                'required' => ['port'],
+                'properties' => [
+                    'port' => ['minimum' => 1024],
+                ],
+            ],
+        ];
+
+        // if matches -> then passes, else (requiring port) is NOT evaluated.
+        self::assertTrue($this->validator->validate([
+            'mode' => 'remote',
+            'endpoint' => 'https://example.com',
+            'value' => 'abc',
+        ], $schema)->isValid());
+
+        // if matches -> then fails, else is NOT evaluated.
+        $thenFailed = $this->validator->validate([
+            'mode' => 'remote',
+            'endpoint' => 'http://insecure.example.com',
+            'value' => 'ab',
+        ], $schema);
+        self::assertFalse($thenFailed->isValid());
+        self::assertSame([
+            ['/value', 'minLength'],
+            ['/endpoint', 'pattern'],
+        ], array_map(static fn($e): array => [$e->path, $e->keyword], $thenFailed->errors));
+
+        // if fails -> if errors are NOT emitted; else passes, then (requiring endpoint) is NOT evaluated.
+        self::assertTrue($this->validator->validate([
+            'mode' => 'local',
+            'port' => 8080,
+            'value' => 5,
+        ], $schema)->isValid());
+
+        // if fails -> if errors are NOT emitted; only else errors are emitted.
+        $elseFailed = $this->validator->validate([
+            'mode' => 'local',
+            'port' => 80,
+            'value' => 0,
+        ], $schema);
+        self::assertFalse($elseFailed->isValid());
+        self::assertSame([
+            ['/value', 'minimum'],
+            ['/port', 'minimum'],
+        ], array_map(static fn($e): array => [$e->path, $e->keyword], $elseFailed->errors));
+    }
+
+    public function testIfThenElseBoundaryAndBooleanSubschemaRules(): void
+    {
+        // if without then/else is a no-op even when if fails.
+        self::assertTrue($this->validator->validate(
+            ['a' => 'wrong'],
+            ['if' => ['properties' => ['a' => ['const' => 'expected']]]],
+        )->isValid());
+
+        // if with then only: failing if produces zero errors.
+        self::assertTrue($this->validator->validate(
+            ['a' => 'other'],
+            [
+                'if' => ['properties' => ['a' => ['const' => 'trigger']]],
+                'then' => ['required' => ['b']],
+            ],
+        )->isValid());
+
+        // if with else only: matching if produces zero errors; failing if evaluates else.
+        $elseOnlySchema = [
+            'if' => ['properties' => ['a' => ['const' => 'ok']], 'required' => ['a']],
+            'else' => ['required' => ['fallback']],
+        ];
+        self::assertTrue($this->validator->validate(['a' => 'ok'], $elseOnlySchema)->isValid());
+        $elseOnlyFailure = $this->validator->validate(['a' => 'nope'], $elseOnlySchema);
+        self::assertFalse($elseOnlyFailure->isValid());
+        self::assertSame([['/fallback', 'required']], array_map(static fn($e): array => [$e->path, $e->keyword], $elseOnlyFailure->errors));
+
+        // then and else without if are completely ignored per Draft 2020-12.
+        self::assertTrue($this->validator->validate(
+            ['a' => 1],
+            [
+                'then' => false,
+                'else' => false,
+            ],
+        )->isValid());
+
+        // Boolean if / then / else subschemas.
+        $boolThenFail = $this->validator->validate(
+            ['nested' => ['a/b' => 1]],
+            [
+                'properties' => [
+                    'nested' => [
+                        'if' => true,
+                        'then' => false,
+                        'else' => true,
+                    ],
+                ],
+            ],
+        );
+        self::assertFalse($boolThenFail->isValid());
+        self::assertCount(1, $boolThenFail->errors);
+        self::assertSame('/nested', $boolThenFail->errors[0]->path);
+        self::assertSame('then', $boolThenFail->errors[0]->keyword);
+        self::assertSame('Value is disallowed by subschema.', $boolThenFail->errors[0]->message);
+
+        $boolElseFail = $this->validator->validate(
+            ['nested' => ['a/b' => 1]],
+            [
+                'properties' => [
+                    'nested' => [
+                        'if' => false,
+                        'then' => true,
+                        'else' => false,
+                    ],
+                ],
+            ],
+        );
+        self::assertFalse($boolElseFail->isValid());
+        self::assertCount(1, $boolElseFail->errors);
+        self::assertSame('/nested', $boolElseFail->errors[0]->path);
+        self::assertSame('else', $boolElseFail->errors[0]->keyword);
+        self::assertSame('Value is disallowed by subschema.', $boolElseFail->errors[0]->message);
+
+        self::assertTrue($this->validator->validate(['x' => 1], ['if' => true, 'then' => true, 'else' => false])->isValid());
+        self::assertTrue($this->validator->validate(['x' => 1], ['if' => false, 'then' => false, 'else' => true])->isValid());
+
+        // Malformed non-array/non-bool if is ignored and does not trigger then/else.
+        self::assertTrue($this->validator->validate(
+            ['x' => 1],
+            ['if' => 'invalid-schema', 'then' => false, 'else' => false],
+        )->isValid());
+    }
+
+    public function testInvalidRegexInsideNestedIfPreservesJsonPointerPath(): void
+    {
+        $this->expectException(CoreException::class);
+        $this->expectExceptionMessage('Invalid JSON Schema regex pattern "[unclosed" at "/nested/field".');
+
+        $this->validator->validate(
+            ['nested' => ['field' => 'abc']],
+            [
+                'type' => 'object',
+                'properties' => [
+                    'nested' => [
+                        'type' => 'object',
+                        'if' => [
+                            'properties' => [
+                                'field' => ['type' => 'string', 'pattern' => '[unclosed'],
+                            ],
+                        ],
+                        'then' => true,
+                    ],
+                ],
+            ],
+        );
+    }
+
+    public function testValidatesApiCorsWildcardOriginWithCredentialsCrossFieldInvariant(): void
+    {
+        $corsSchema = [
+            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
+            'title' => 'API CORS Configuration',
+            'type' => 'object',
+            'additionalProperties' => false,
+            'properties' => [
+                'allowed_origins' => [
+                    'type' => 'array',
+                    'items' => [
+                        'type' => 'string',
+                        'minLength' => 1,
+                        'pattern' => '^(\*|https?://[^/\s]+)$',
+                    ],
+                ],
+                'allow_credentials' => [
+                    'type' => 'boolean',
+                ],
+            ],
+            'allOf' => [
+                [
+                    'if' => [
+                        'properties' => [
+                            'allow_credentials' => ['const' => true],
+                        ],
+                        'required' => ['allow_credentials'],
+                    ],
+                    'then' => [
+                        'properties' => [
+                            'allowed_origins' => [
+                                'items' => [
+                                    'type' => 'string',
+                                    'pattern' => '^https?://[^/\s]+$',
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ];
+
+        // Wildcard origin with allow_credentials: true MUST fail at /allowed_origins/0.
+        $wildcardWithCreds = $this->validator->validate([
+            'allow_credentials' => true,
+            'allowed_origins' => ['*'],
+        ], $corsSchema);
+        self::assertFalse($wildcardWithCreds->isValid());
+        self::assertCount(1, $wildcardWithCreds->errors);
+        self::assertSame('/allowed_origins/0', $wildcardWithCreds->errors[0]->path);
+        self::assertSame('pattern', $wildcardWithCreds->errors[0]->keyword);
+
+        // Mixed explicit + wildcard origins with allow_credentials: true MUST fail at /allowed_origins/1.
+        $mixedWithCreds = $this->validator->validate([
+            'allow_credentials' => true,
+            'allowed_origins' => ['https://app.example.com', '*'],
+        ], $corsSchema);
+        self::assertFalse($mixedWithCreds->isValid());
+        self::assertCount(1, $mixedWithCreds->errors);
+        self::assertSame('/allowed_origins/1', $mixedWithCreds->errors[0]->path);
+        self::assertSame('pattern', $mixedWithCreds->errors[0]->keyword);
+
+        // Explicit origins with allow_credentials: true MUST pass.
+        self::assertTrue($this->validator->validate([
+            'allow_credentials' => true,
+            'allowed_origins' => ['https://app.example.com', 'http://localhost:3000'],
+        ], $corsSchema)->isValid());
+
+        // Wildcard origin with allow_credentials: false MUST pass with zero errors.
+        self::assertTrue($this->validator->validate([
+            'allow_credentials' => false,
+            'allowed_origins' => ['*'],
+        ], $corsSchema)->isValid());
+
+        // Wildcard origin with allow_credentials omitted MUST pass with zero errors.
+        self::assertTrue($this->validator->validate([
+            'allowed_origins' => ['*'],
+        ], $corsSchema)->isValid());
+
+        // Empty allowed_origins with allow_credentials: true MUST pass.
+        self::assertTrue($this->validator->validate([
+            'allow_credentials' => true,
+            'allowed_origins' => [],
+        ], $corsSchema)->isValid());
+    }
 }

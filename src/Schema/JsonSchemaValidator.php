@@ -12,8 +12,9 @@ use stdClass;
  * Lightweight JSON Schema draft 2020-12 subset validator for CMS operations and configs.
  *
  * Supported keywords: `type` (`string`, `integer`, `number`, `boolean`, `array`, `object`, `null`),
- * `required`, `properties`, `additionalProperties`, `enum`, `minLength`, `maxLength`, `pattern`,
- * `minimum`, `maximum`, `items`, `minItems`, `maxItems`, with RFC 6901 JSON Pointer error paths.
+ * `required`, `properties`, `additionalProperties`, `enum`, `const`, `allOf`, `if`, `then`, `else`,
+ * `minLength`, `maxLength`, `pattern`, `minimum`, `maximum`, `items`, `minItems`, `maxItems`,
+ * with RFC 6901 JSON Pointer error paths.
  */
 final readonly class JsonSchemaValidator implements SchemaValidatorInterface
 {
@@ -68,6 +69,14 @@ final readonly class JsonSchemaValidator implements SchemaValidatorInterface
             }
         }
 
+        if (array_key_exists('const', $schema) && !self::jsonEquals($value, $schema['const'])) {
+            $errors[] = new ValidationError(
+                path: $path,
+                message: 'Value must equal the required constant.',
+                keyword: 'const',
+            );
+        }
+
         if (array_key_exists('enum', $schema) && is_array($schema['enum'])) {
             $enumMatched = false;
 
@@ -89,26 +98,86 @@ final readonly class JsonSchemaValidator implements SchemaValidatorInterface
 
         if (is_string($value)) {
             $this->validateString($value, $schema, $path, $errors);
-
-            return;
-        }
-
-        if (is_int($value) || is_float($value)) {
+        } elseif (is_int($value) || is_float($value)) {
             $this->validateNumber($value, $schema, $path, $errors);
+        } else {
+            if ($this->shouldValidateAsObject($value, $allowedTypes)) {
+                $object = $value instanceof stdClass ? get_object_vars($value) : $value;
+                assert(is_array($object));
+                $this->validateObject($object, $schema, $path, $errors);
+            }
 
-            return;
+            if ($this->shouldValidateAsArray($value, $allowedTypes)) {
+                assert(is_array($value));
+                $this->validateArray($value, $schema, $path, $errors);
+            }
         }
 
-        if ($this->shouldValidateAsObject($value, $allowedTypes)) {
-            $object = $value instanceof stdClass ? get_object_vars($value) : $value;
-            assert(is_array($object));
-            $this->validateObject($object, $schema, $path, $errors);
+        $this->validateApplicators($value, $schema, $path, $errors);
+    }
+
+    /**
+     * @param array<string, mixed> $schema
+     * @param list<ValidationError> $errors
+     */
+    private function validateApplicators(mixed $value, array $schema, string $path, array &$errors): void
+    {
+        if (array_key_exists('allOf', $schema) && is_array($schema['allOf'])) {
+            foreach ($schema['allOf'] as $subschema) {
+                $this->validateSubschema($value, $subschema, $path, $errors, 'allOf');
+            }
         }
 
-        if ($this->shouldValidateAsArray($value, $allowedTypes)) {
-            assert(is_array($value));
-            $this->validateArray($value, $schema, $path, $errors);
+        if (array_key_exists('if', $schema) && (is_array($schema['if']) || is_bool($schema['if']))) {
+            if ($this->matchesSubschema($value, $schema['if'], $path)) {
+                if (array_key_exists('then', $schema)) {
+                    $this->validateSubschema($value, $schema['then'], $path, $errors, 'then');
+                }
+            } elseif (array_key_exists('else', $schema)) {
+                $this->validateSubschema($value, $schema['else'], $path, $errors, 'else');
+            }
         }
+    }
+
+    /**
+     * @param list<ValidationError> $errors
+     */
+    private function validateSubschema(
+        mixed $value,
+        mixed $subschema,
+        string $path,
+        array &$errors,
+        string $keyword,
+    ): void {
+        if ($subschema === false) {
+            $errors[] = new ValidationError(
+                path: $path,
+                message: 'Value is disallowed by subschema.',
+                keyword: $keyword,
+            );
+        } elseif (is_array($subschema)) {
+            /** @var array<string, mixed> $typedSubschema */
+            $typedSubschema = $subschema;
+            $this->validateNode($value, $typedSubschema, $path, $errors);
+        }
+    }
+
+    /**
+     * @param array<array-key, mixed>|bool $subschema
+     */
+    private function matchesSubschema(mixed $value, array|bool $subschema, string $path): bool
+    {
+        if (is_bool($subschema)) {
+            return $subschema;
+        }
+
+        /** @var list<ValidationError> $probeErrors */
+        $probeErrors = [];
+        /** @var array<string, mixed> $typedSubschema */
+        $typedSubschema = $subschema;
+        $this->validateNode($value, $typedSubschema, $path, $probeErrors);
+
+        return $probeErrors === [];
     }
 
     /**
