@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace PhrameCms\Core\Tests\Operation;
 
 use DateTimeImmutable;
+use InvalidArgumentException;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\OperationMetadata;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\Core\Security\ActorType;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
@@ -92,6 +94,65 @@ final class OperationDtosTest extends TestCase
         self::assertSame('entity.create', $request->operation);
         self::assertSame(['title' => 'Hello PhrameCMS'], $request->input);
         self::assertSame($context, $request->context);
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function invalidBlankStringProvider(): iterable
+    {
+        yield 'empty string' => [''];
+        yield 'spaces only' => ['   '];
+        yield 'tab and newline' => ["\t\n"];
+        yield 'mixed whitespace' => [" \t\n "];
+    }
+
+    #[DataProvider('invalidBlankStringProvider')]
+    public function testExecutionContextRejectsEmptyOrWhitespaceCorrelationId(string $invalidCorrelationId): void
+    {
+        $actor = $this->createActor('user:1', ActorType::Human, []);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Correlation ID must not be empty or whitespace-only.');
+
+        new ExecutionContext(actor: $actor, correlationId: $invalidCorrelationId);
+    }
+
+    #[DataProvider('invalidBlankStringProvider')]
+    public function testExecutionContextRejectsEmptyOrWhitespaceIdempotencyKey(string $invalidIdempotencyKey): void
+    {
+        $actor = $this->createActor('user:1', ActorType::Human, []);
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Idempotency key must not be empty or whitespace-only.');
+
+        new ExecutionContext(
+            actor: $actor,
+            correlationId: 'corr-1',
+            idempotencyKey: $invalidIdempotencyKey,
+        );
+    }
+
+    public function testExecutionContextPreservesNonEmptyPaddedValuesVerbatimAndAllowsNullIdempotencyKey(): void
+    {
+        $actor = $this->createActor('user:1', ActorType::Human, []);
+
+        $padded = new ExecutionContext(
+            actor: $actor,
+            correlationId: ' corr-1 ',
+            idempotencyKey: ' key-1 ',
+        );
+
+        self::assertSame(' corr-1 ', $padded->correlationId);
+        self::assertSame(' key-1 ', $padded->idempotencyKey);
+
+        $nullKey = new ExecutionContext(
+            actor: $actor,
+            correlationId: 'corr-2',
+            idempotencyKey: null,
+        );
+
+        self::assertNull($nullKey->idempotencyKey);
     }
 
     public function testOperationResultConstructionAndDefaults(): void
