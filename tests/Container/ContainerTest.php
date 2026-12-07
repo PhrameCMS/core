@@ -658,6 +658,61 @@ final class ContainerTest extends TestCase
         }
     }
 
+    public function testAutowireSurfacesCircularAliasesForRequiredDefaultAndNullableParameters(): void
+    {
+        // 1. Required parameter targeting a circular alias
+        $requiredBuilder = new ContainerBuilder();
+        $requiredBuilder->alias(ClockInterface::class, 'clock.loop');
+        $requiredBuilder->alias('clock.loop', ClockInterface::class);
+        $requiredBuilder->autowire(SampleService::class);
+        $requiredBuilder->autowire(AutowiredConsumer::class);
+        $requiredContainer = $requiredBuilder->build();
+
+        self::assertFalse($requiredContainer->has(ClockInterface::class));
+
+        try {
+            $requiredContainer->getTyped(AutowiredConsumer::class, AutowiredConsumer::class);
+            self::fail('Expected CircularDependencyException for required autowired parameter circular alias.');
+        } catch (CircularDependencyException $e) {
+            self::assertSame([ClockInterface::class, 'clock.loop', ClockInterface::class], $e->cycle());
+        }
+
+        // 2. Default-valued parameter targeting a circular alias
+        $defaultBuilder = new ContainerBuilder();
+        $defaultBuilder->singleton(SystemClock::class, SystemClock::class);
+        $defaultBuilder->alias(ClockInterface::class, SystemClock::class);
+        $defaultBuilder->autowire(SampleService::class);
+        $defaultBuilder->alias(NoConstructorService::class, 'optional.loop');
+        $defaultBuilder->alias('optional.loop', NoConstructorService::class);
+        $defaultBuilder->autowire(AutowiredConsumer::class);
+        $defaultContainer = $defaultBuilder->build();
+
+        self::assertFalse($defaultContainer->has(NoConstructorService::class));
+
+        try {
+            $defaultContainer->getTyped(AutowiredConsumer::class, AutowiredConsumer::class);
+            self::fail('Expected CircularDependencyException for default-valued autowired parameter circular alias.');
+        } catch (CircularDependencyException $e) {
+            self::assertSame([NoConstructorService::class, 'optional.loop', NoConstructorService::class], $e->cycle());
+        }
+
+        // 3. Nullable parameter (without default) targeting a circular alias
+        $nullableBuilder = new ContainerBuilder();
+        $nullableBuilder->alias(NoConstructorService::class, 'nullable.loop');
+        $nullableBuilder->alias('nullable.loop', NoConstructorService::class);
+        $nullableBuilder->autowire(NullableNoDefaultConsumer::class);
+        $nullableContainer = $nullableBuilder->build();
+
+        self::assertFalse($nullableContainer->has(NoConstructorService::class));
+
+        try {
+            $nullableContainer->getTyped(NullableNoDefaultConsumer::class, NullableNoDefaultConsumer::class);
+            self::fail('Expected CircularDependencyException for nullable autowired parameter circular alias.');
+        } catch (CircularDependencyException $e) {
+            self::assertSame([NoConstructorService::class, 'nullable.loop', NoConstructorService::class], $e->cycle());
+        }
+    }
+
     public function testAutowireFailsClearlyForUnresolvableRequiredParameters(): void
     {
         $builder = new ContainerBuilder();

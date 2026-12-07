@@ -90,16 +90,7 @@ final class Kernel
                 static function (TaggedContainerInterface $container): ListenerProvider {
                     $provider = new ListenerProvider();
 
-                    foreach ($container->tagged(EventSubscriberInterface::SERVICE_TAG) as $service) {
-                        if (!$service instanceof EventSubscriberInterface) {
-                            throw new CoreException(sprintf(
-                                'Service tagged "%s" must implement %s, got %s.',
-                                EventSubscriberInterface::SERVICE_TAG,
-                                EventSubscriberInterface::class,
-                                get_debug_type($service),
-                            ));
-                        }
-
+                    foreach ($container->taggedAs(EventSubscriberInterface::SERVICE_TAG, EventSubscriberInterface::class) as $service) {
                         foreach ($service->subscriptions() as $subscription) {
                             if (!$subscription instanceof EventSubscription) {
                                 throw new CoreException(sprintf(
@@ -133,7 +124,7 @@ final class Kernel
             $builder->singleton(
                 EventDispatcher::class,
                 static fn(TaggedContainerInterface $container): EventDispatcher => new EventDispatcher(
-                    self::resolveTypedService($container, ListenerProviderInterface::class),
+                    $container->getTyped(ListenerProviderInterface::class, ListenerProviderInterface::class),
                 ),
             );
             $builder->alias(EventDispatcherInterface::class, EventDispatcher::class);
@@ -152,16 +143,7 @@ final class Kernel
                 static function (TaggedContainerInterface $container): OperationRegistry {
                     $registry = new OperationRegistry();
 
-                    foreach ($container->tagged(OperationRegistry::OPERATION_TAG) as $service) {
-                        if (!$service instanceof OperationInterface) {
-                            throw new CoreException(sprintf(
-                                'Service tagged "%s" must implement %s, got %s.',
-                                OperationRegistry::OPERATION_TAG,
-                                OperationInterface::class,
-                                get_debug_type($service),
-                            ));
-                        }
-
+                    foreach ($container->taggedAs(OperationRegistry::OPERATION_TAG, OperationInterface::class) as $service) {
                         $registry->register($service);
                     }
 
@@ -172,12 +154,12 @@ final class Kernel
             $builder->singleton(
                 OperationBus::class,
                 static fn(TaggedContainerInterface $container): OperationBus => new OperationBus(
-                    registry: self::resolveTypedService($container, OperationRegistry::class),
-                    policyEnforcer: self::resolveTypedService($container, PolicyEnforcerInterface::class),
-                    schemaValidator: self::resolveTypedService($container, SchemaValidatorInterface::class),
-                    auditLogger: self::resolveTypedService($container, AuditLoggerInterface::class),
-                    idempotencyStore: self::resolveTypedService($container, IdempotencyStoreInterface::class),
-                    clock: self::resolveTypedService($container, ClockInterface::class),
+                    registry: $container->getTyped(OperationRegistry::class, OperationRegistry::class),
+                    policyEnforcer: $container->getTyped(PolicyEnforcerInterface::class, PolicyEnforcerInterface::class),
+                    schemaValidator: $container->getTyped(SchemaValidatorInterface::class, SchemaValidatorInterface::class),
+                    auditLogger: $container->getTyped(AuditLoggerInterface::class, AuditLoggerInterface::class),
+                    idempotencyStore: $container->getTyped(IdempotencyStoreInterface::class, IdempotencyStoreInterface::class),
+                    clock: $container->getTyped(ClockInterface::class, ClockInterface::class),
                 ),
             );
 
@@ -227,28 +209,5 @@ final class Kernel
     public function isBooted(): bool
     {
         return $this->booted;
-    }
-
-    /**
-     * @template T of object
-     *
-     * @param class-string<T> $type
-     *
-     * @return T
-     */
-    private static function resolveTypedService(TaggedContainerInterface $container, string $type): object
-    {
-        $service = $container->get($type);
-
-        if (!$service instanceof $type) {
-            throw new CoreException(sprintf(
-                'Service "%s" must be an instance of %s, got %s.',
-                $type,
-                $type,
-                get_debug_type($service),
-            ));
-        }
-
-        return $service;
     }
 }
