@@ -25,6 +25,7 @@ use PhrameCms\Core\Event\ListenerProvider;
 use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\CoreException;
 use PhrameCms\Core\Exception\MissingDependencyException;
+use PhrameCms\Core\Exception\NotFoundException;
 use PhrameCms\Core\Kernel;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\InMemoryIdempotencyStore;
@@ -286,6 +287,8 @@ final class KernelTest extends TestCase
                 onRegister: static function (ContainerBuilderInterface $builder) use ($operation, $auditLogger): void {
                     $builder->singleton('op.demo.echo', static fn(): OperationInterface => $operation, [OperationRegistry::OPERATION_TAG]);
                     $builder->singleton(AuditLoggerInterface::class, static fn(): AuditLoggerInterface => $auditLogger);
+                    $builder->singleton(AllowAllPolicyEnforcer::class, AllowAllPolicyEnforcer::class);
+                    $builder->alias(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
                 },
             ),
         ]);
@@ -350,6 +353,20 @@ final class KernelTest extends TestCase
         $kernel->boot();
 
         self::assertInstanceOf(NullAuditLogger::class, $kernel->container()->get(AuditLoggerInterface::class));
+    }
+
+    public function testLeavesPolicyEnforcerUnboundAndFailsClosedWhenResolvingOperationBus(): void
+    {
+        $kernel = new Kernel();
+        $kernel->boot();
+
+        $container = $kernel->container();
+        self::assertFalse($container->has(PolicyEnforcerInterface::class));
+
+        $this->expectException(NotFoundException::class);
+        $this->expectExceptionMessage(PolicyEnforcerInterface::class);
+
+        $container->get(OperationBus::class);
     }
 
     public function testRejectsInvalidServiceTaggedAsOperation(): void

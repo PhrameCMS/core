@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace PhrameCms\Core;
 
-use Composer\InstalledVersions;
 use PhrameCms\Core\Audit\NullAuditLogger;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Container\ContainerBuilder;
@@ -27,7 +26,6 @@ use PhrameCms\Core\Operation\InMemoryIdempotencyStore;
 use PhrameCms\Core\Operation\OperationBus;
 use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
-use PhrameCms\Core\Security\AllowAllPolicyEnforcer;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\EventDispatcher\ListenerProviderInterface;
@@ -59,10 +57,10 @@ final class Kernel
      * Boots the kernel idempotently using a two-phase lifecycle:
      * 1. Registers core services (`Kernel`, `\Psr\Clock\ClockInterface`, `ListenerProviderInterface`
      *    auto-discovering `phrame.event_subscriber`-tagged services, `EventDispatcherInterface`,
-     *    `SchemaValidatorInterface`, `IdempotencyStoreInterface`, `AuditLoggerInterface`, conditional
-     *    dev-only `PolicyEnforcerInterface` when `phramecms/user` is not installed, `OperationRegistry`
-     *    auto-discovering `phrame.operation`-tagged services, and `OperationBus`) and invokes
-     *    `register()` on all modules in dependency order.
+     *    `SchemaValidatorInterface`, `IdempotencyStoreInterface`, `AuditLoggerInterface`,
+     *    `OperationRegistry` auto-discovering `phrame.operation`-tagged services, and `OperationBus`)
+     *    and invokes `register()` on all modules in dependency order. `PolicyEnforcerInterface` is
+     *    intentionally left unbound so authorization fails closed unless a module registers one.
      * 2. Builds the DI container and invokes `boot()` on all modules in dependency order.
      *
      * Calling `boot()` after the kernel is already booted is a safe no-op.
@@ -148,11 +146,6 @@ final class Kernel
 
             $builder->singleton(NullAuditLogger::class, NullAuditLogger::class);
             $builder->alias(AuditLoggerInterface::class, NullAuditLogger::class);
-
-            if (!InstalledVersions::isInstalled('phramecms/user')) {
-                $builder->singleton(AllowAllPolicyEnforcer::class, AllowAllPolicyEnforcer::class);
-                $builder->alias(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
-            }
 
             $builder->singleton(
                 OperationRegistry::class,
