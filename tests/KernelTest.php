@@ -257,6 +257,68 @@ final class KernelTest extends TestCase
         $kernel->container();
     }
 
+    public function testBootCanBeRetriedAndSucceedsAfterTransientRegisterOrBootFailure(): void
+    {
+        $bootAttempts = 0;
+        $kernelAfterBootFailure = new Kernel([
+            new RecordingModule(
+                name: 'flaky-boot',
+                onRegister: static function (ContainerBuilderInterface $builder): void {
+                    $builder->singleton('recovered.boot', static fn(): string => 'ok');
+                },
+                onBoot: static function () use (&$bootAttempts): void {
+                    ++$bootAttempts;
+
+                    if ($bootAttempts === 1) {
+                        throw new RuntimeException('transient boot failure');
+                    }
+                },
+            ),
+        ]);
+
+        try {
+            $kernelAfterBootFailure->boot();
+            self::fail('Expected RuntimeException on first boot() attempt.');
+        } catch (RuntimeException $e) {
+            self::assertSame('transient boot failure', $e->getMessage());
+            self::assertFalse($kernelAfterBootFailure->isBooted());
+        }
+
+        $kernelAfterBootFailure->boot();
+        self::assertTrue($kernelAfterBootFailure->isBooted());
+        self::assertSame(2, $bootAttempts);
+        self::assertSame('ok', $kernelAfterBootFailure->container()->get('recovered.boot'));
+
+        $registerAttempts = 0;
+        $kernelAfterRegisterFailure = new Kernel([
+            new RecordingModule(
+                name: 'flaky-register',
+                onRegister: static function (ContainerBuilderInterface $builder) use (&$registerAttempts): void {
+                    ++$registerAttempts;
+
+                    if ($registerAttempts === 1) {
+                        throw new RuntimeException('transient register failure');
+                    }
+
+                    $builder->singleton('recovered.register', static fn(): string => 'registered');
+                },
+            ),
+        ]);
+
+        try {
+            $kernelAfterRegisterFailure->boot();
+            self::fail('Expected RuntimeException on first register() attempt.');
+        } catch (RuntimeException $e) {
+            self::assertSame('transient register failure', $e->getMessage());
+            self::assertFalse($kernelAfterRegisterFailure->isBooted());
+        }
+
+        $kernelAfterRegisterFailure->boot();
+        self::assertTrue($kernelAfterRegisterFailure->isBooted());
+        self::assertSame(2, $registerAttempts);
+        self::assertSame('registered', $kernelAfterRegisterFailure->container()->get('recovered.register'));
+    }
+
     public function testRegistersDefaultOperationPipelineServicesAndAutoDiscoversTaggedOperations(): void
     {
         $auditLogger = new InMemoryAuditLogger();
