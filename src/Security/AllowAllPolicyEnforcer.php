@@ -9,9 +9,9 @@ use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
 use PhrameCms\Core\Operation\OperationMetadata;
 
 /**
- * Non-production development/testing fallback policy enforcer that permits all operations.
+ * Non-production development/testing policy enforcer that permits all operations.
  *
- * Wired by Kernel ONLY when `phramecms/user` is not installed. NEVER use in production.
+ * Not wired by Kernel by default; register explicitly in dev/test containers only. NEVER use in production.
  */
 final readonly class AllowAllPolicyEnforcer implements OperationVisibilityEnforcerInterface
 {
