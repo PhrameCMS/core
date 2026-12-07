@@ -12,15 +12,21 @@ The tiny micro-kernel of **PhrameCMS** — an AI-first, API-native, modular PHP 
 
 `phramecms/core` intentionally contains **zero CMS logic**: no database layer, no HTTP routing, no users, no configuration storage, and no entity/field system. Everything beyond kernel orchestration is provided by composable modules.
 
+## Installation
+
+```bash
+composer require phramecms/core
+```
+
 ## Responsibilities
 
-- **PSR-11 Dependency Injection Container with Service Tags**: Supports singletons, factories, aliases, and tagged services so modules can register field types, routes, operations, CLI commands, and event listeners without tight coupling.
-- **Topological Module Loader & Lifecycle**: Resolves module dependency graphs deterministically, rejects missing or circular dependencies, and runs clean two-phase booting (`register()` -> `boot()`).
-- **PSR-14 Event & Alter Bus**: Priority-ordered typed events enabling Drupal-style alterability without global procedural hooks.
+- **PSR-11 Dependency Injection Container with Service Tags**: Supports singletons, factories, aliases, opt-in constructor `autowire()`, typed lookups (`getTyped()`, `taggedAs()`), and priority-ordered tagged services (`ContainerBuilderInterface`, `TaggedContainerInterface`) so modules can register field types, routes, operations, CLI commands, and event listeners without tight coupling.
+- **Topological Module Loader & Lifecycle**: Resolves `ModuleInterface` dependency graphs deterministically, rejects missing or circular dependencies, and runs clean two-phase booting (`register()` -> `boot()`) via `Kernel`.
+- **PSR-14 Event & Alter Bus**: Priority-ordered typed events (`EventDispatcher`, `ListenerProvider`, `AlterEvent`, `EventSubscriberInterface`, `EventSubscription`) enabling Drupal-style alterability without global procedural hooks.
 - **AI-First Operation Pipeline & Contracts**:
-  - `OperationInterface` with self-describing JSON Schema for inputs/outputs, required permissions, `mutatesState`, and `supportsDryRun`.
-  - Centralized `OperationBus` enforcing Actor/Policy authorization, strict JSON Schema validation, optional `idempotency_key` deduplication, dry-run previewing, and immutable audit emission.
-- **Kernel Contracts**: `ActorInterface` (`human` vs `agent`), `PolicyEnforcerInterface`, `AuditLoggerInterface`, `SchemaValidatorInterface`, and PSR-20 `\Psr\Clock\ClockInterface` (`SystemClock`).
+  - `OperationInterface` with self-describing JSON Schema (`OperationMetadata`) for inputs/outputs, `requiredPermissions`, `mutatesState`, and `supportsDryRun`.
+  - Centralized `OperationBus` enforcing Actor/Policy authorization, strict JSON Schema validation (`SchemaValidatorInterface` / `JsonSchemaValidator`), optional `ExecutionContext::$idempotencyKey` deduplication (`IdempotencyStoreInterface`), dry-run previewing, and immutable audit emission (`AuditLoggerInterface`).
+- **Kernel Contracts**: `ActorInterface` (`ActorType::Human`, `ActorType::Agent`, `ActorType::System`), `PolicyEnforcerInterface` (fail-closed — unbound by default in `Kernel`; `AllowAllPolicyEnforcer` is available for explicit dev/test wiring), `OperationVisibilityEnforcerInterface`, `AuditLoggerInterface`, `SchemaValidatorInterface`, `IdempotencyStoreInterface`, `EventSubscriberInterface`, `DisplayableInterface`, and PSR-20 `\Psr\Clock\ClockInterface` (`SystemClock`).
 
 ## Explicitly Out of Scope
 
@@ -32,7 +38,16 @@ The tiny micro-kernel of **PhrameCMS** — an AI-first, API-native, modular PHP 
 ## Dependencies
 
 - PHP `^8.5`
-- `psr/clock`, `psr/container`, `psr/event-dispatcher`, `psr/log`
+- `ext-mbstring`
+- `psr/clock`, `psr/container`, `psr/event-dispatcher`
+
+## Local Verification
+
+```bash
+composer check
+```
+
+Runs PHP syntax linting, PHPStan (`max`), PHP-CS-Fixer (`--dry-run`), and the PHPUnit test suite.
 
 ## Ecosystem
 
