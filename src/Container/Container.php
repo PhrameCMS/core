@@ -243,9 +243,10 @@ final class Container implements TaggedContainerInterface
 
         if ($type instanceof ReflectionNamedType && !$type->isBuiltin()) {
             $paramType = $type->getName();
+            $resolvedId = $this->resolveAlias($paramType);
 
-            if ($this->has($paramType)) {
-                return $this->get($paramType);
+            if (array_key_exists($resolvedId, $this->definitions)) {
+                return $this->get($resolvedId);
             }
         }
 

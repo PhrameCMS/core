@@ -23,6 +23,7 @@ use PhrameCms\Core\Event\EventDispatcher;
 use PhrameCms\Core\Event\EventSubscription;
 use PhrameCms\Core\Event\ListenerProvider;
 use PhrameCms\Core\Exception\CircularDependencyException;
+use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Exception\CoreException;
 use PhrameCms\Core\Exception\MissingDependencyException;
 use PhrameCms\Core\Exception\NotFoundException;
@@ -382,8 +383,8 @@ final class KernelTest extends TestCase
 
         $kernel->boot();
 
-        $this->expectException(CoreException::class);
-        $this->expectExceptionMessage('Service tagged "phrame.operation" must implement');
+        $this->expectException(ContainerException::class);
+        $this->expectExceptionMessage('Service tagged "phrame.operation" must be an instance of');
 
         $kernel->container()->get(OperationRegistry::class);
     }
@@ -578,8 +579,8 @@ final class KernelTest extends TestCase
 
         $kernel->boot();
 
-        $this->expectException(CoreException::class);
-        $this->expectExceptionMessage('Service tagged "phrame.event_subscriber" must implement');
+        $this->expectException(ContainerException::class);
+        $this->expectExceptionMessage('Service tagged "phrame.event_subscriber" must be an instance of');
 
         $kernel->container()->get(ListenerProviderInterface::class);
     }
@@ -756,6 +757,68 @@ final class KernelTest extends TestCase
         self::assertSame($customDispatcher, $resolvedDispatcher);
         $resolvedDispatcher->dispatch(new ConcreteEvent('custom-dispatcher'));
         self::assertSame(1, $customDispatcher->dispatched);
+    }
+
+    public function testWrongTypeCoreServiceOverridesThrowContainerException(): void
+    {
+        $kernelBadPolicy = new Kernel([
+            new RecordingModule(
+                name: 'bad-policy',
+                onRegister: static function (ContainerBuilderInterface $builder): void {
+                    $builder->singleton(PolicyEnforcerInterface::class, static fn(): stdClass => new stdClass());
+                },
+            ),
+        ]);
+        $kernelBadPolicy->boot();
+
+        try {
+            $kernelBadPolicy->container()->get(OperationBus::class);
+            self::fail('Expected ContainerException when PolicyEnforcerInterface is overridden with stdClass.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(CoreException::class, $e);
+            self::assertStringContainsString(PolicyEnforcerInterface::class, $e->getMessage());
+            self::assertStringContainsString('stdClass', $e->getMessage());
+        }
+
+        $kernelBadClock = new Kernel([
+            new RecordingModule(
+                name: 'bad-clock',
+                onRegister: static function (ContainerBuilderInterface $builder): void {
+                    $builder->singleton(AllowAllPolicyEnforcer::class, AllowAllPolicyEnforcer::class);
+                    $builder->alias(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
+                    $builder->singleton(ClockInterface::class, static fn(): stdClass => new stdClass());
+                },
+            ),
+        ]);
+        $kernelBadClock->boot();
+
+        try {
+            $kernelBadClock->container()->get(OperationBus::class);
+            self::fail('Expected ContainerException when ClockInterface is overridden with stdClass.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(CoreException::class, $e);
+            self::assertStringContainsString(ClockInterface::class, $e->getMessage());
+            self::assertStringContainsString('stdClass', $e->getMessage());
+        }
+
+        $kernelBadListenerProvider = new Kernel([
+            new RecordingModule(
+                name: 'bad-provider',
+                onRegister: static function (ContainerBuilderInterface $builder): void {
+                    $builder->singleton(ListenerProviderInterface::class, static fn(): stdClass => new stdClass());
+                },
+            ),
+        ]);
+        $kernelBadListenerProvider->boot();
+
+        try {
+            $kernelBadListenerProvider->container()->get(EventDispatcherInterface::class);
+            self::fail('Expected ContainerException when ListenerProviderInterface is overridden with stdClass.');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(CoreException::class, $e);
+            self::assertStringContainsString(ListenerProviderInterface::class, $e->getMessage());
+            self::assertStringContainsString('stdClass', $e->getMessage());
+        }
     }
 
     /**
