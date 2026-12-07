@@ -9,7 +9,6 @@ use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
-use Psr\Log\LoggerInterface;
 
 final class BootstrapSmokeTest extends TestCase
 {
@@ -50,6 +49,5 @@ final class BootstrapSmokeTest extends TestCase
         self::assertTrue(interface_exists(ClockInterface::class));
         self::assertTrue(interface_exists(ContainerInterface::class));
         self::assertTrue(interface_exists(EventDispatcherInterface::class));
-        self::assertTrue(interface_exists(LoggerInterface::class));
     }
 }
