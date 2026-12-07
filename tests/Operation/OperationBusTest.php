@@ -252,6 +252,92 @@ final class OperationBusTest extends TestCase
         ], $trace);
     }
 
+    public function testPassesExactContextToPolicyEnforcerOnLiveAndDryRunRequests(): void
+    {
+        $policy = new class implements PolicyEnforcerInterface {
+            /** @var list<array{actor: ActorInterface, operation: string, requiredPermissions: list<string>, context: array<string, mixed>}> */
+            public array $calls = [];
+
+            public function assertAllowed(
+                ActorInterface $actor,
+                string $operation,
+                array $requiredPermissions,
+                array $context = [],
+            ): void {
+                $this->calls[] = [
+                    'actor' => $actor,
+                    'operation' => $operation,
+                    'requiredPermissions' => $requiredPermissions,
+                    'context' => $context,
+                ];
+            }
+        };
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.update',
+                description: 'Update entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                requiredPermissions: ['entity.update'],
+                mutatesState: true,
+                supportsDryRun: true,
+            ),
+            handler: static fn(array $input, ExecutionContext $context): OperationResult => new OperationResult(
+                data: ['ok' => true],
+                dryRun: $context->dryRun,
+            ),
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: $policy,
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new NullAuditLogger(),
+        );
+
+        $actor = $this->createActor('agent:reviewer', ActorType::Agent, ['entity.update']);
+
+        $bus->execute(new OperationRequest(
+            operation: 'entity.update',
+            input: ['id' => 'node:1', 'title' => 'Live'],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: 'corr-live-ctx',
+                dryRun: false,
+            ),
+        ));
+
+        $bus->execute(new OperationRequest(
+            operation: 'entity.update',
+            input: ['id' => 'node:1', 'title' => 'Dry'],
+            context: new ExecutionContext(
+                actor: $actor,
+                correlationId: 'corr-dry-ctx',
+                dryRun: true,
+            ),
+        ));
+
+        self::assertCount(2, $policy->calls);
+        self::assertSame($actor, $policy->calls[0]['actor']);
+        self::assertSame('entity.update', $policy->calls[0]['operation']);
+        self::assertSame(['entity.update'], $policy->calls[0]['requiredPermissions']);
+        self::assertSame([
+            'input' => ['id' => 'node:1', 'title' => 'Live'],
+            'dryRun' => false,
+            'correlationId' => 'corr-live-ctx',
+        ], $policy->calls[0]['context']);
+
+        self::assertSame($actor, $policy->calls[1]['actor']);
+        self::assertSame('entity.update', $policy->calls[1]['operation']);
+        self::assertSame(['entity.update'], $policy->calls[1]['requiredPermissions']);
+        self::assertSame([
+            'input' => ['id' => 'node:1', 'title' => 'Dry'],
+            'dryRun' => true,
+            'correlationId' => 'corr-dry-ctx',
+        ], $policy->calls[1]['context']);
+    }
+
     public function testAuthorizationDeniedBlocksValidationAndHandlerAndEmitsFailedAuditRecord(): void
     {
         $auditLogger = new InMemoryAuditLogger();

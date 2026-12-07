@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhrameCms\Core\Tests\Container;
 
+use ArgumentCountError;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Container\Container;
 use PhrameCms\Core\Container\ContainerBuilder;
@@ -14,6 +15,7 @@ use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Exception\NotFoundException;
 use PhrameCms\Core\Tests\Container\Fixture\AbstractService;
 use PhrameCms\Core\Tests\Container\Fixture\AutowiredConsumer;
+use PhrameCms\Core\Tests\Container\Fixture\ContainerExceptionThrowingService;
 use PhrameCms\Core\Tests\Container\Fixture\CycleAlpha;
 use PhrameCms\Core\Tests\Container\Fixture\CycleBeta;
 use PhrameCms\Core\Tests\Container\Fixture\IntersectionRequiredService;
@@ -26,6 +28,7 @@ use PhrameCms\Core\Tests\Container\Fixture\StaticFactory;
 use PhrameCms\Core\Tests\Container\Fixture\ThrowingConstructorService;
 use PhrameCms\Core\Tests\Container\Fixture\UnionRequiredService;
 use PhrameCms\Core\Tests\Container\Fixture\UntypedRequiredService;
+use PhrameCms\Core\Tests\Container\Fixture\ZeroArgThrowingService;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerExceptionInterface;
@@ -447,13 +450,80 @@ final class ContainerTest extends TestCase
 
         $container = $builder->build();
 
-        foreach (['unknown.class', 'abstract.class', 'required.arg'] as $id) {
+        try {
+            $container->get('unknown.class');
+            self::fail('Expected ContainerException for "unknown.class".');
+        } catch (ContainerException $e) {
+            self::assertInstanceOf(ContainerExceptionInterface::class, $e);
+            self::assertStringContainsString('references unknown class', $e->getMessage());
+            self::assertStringContainsString('NonExistentClass', $e->getMessage());
+        }
+
+        foreach (['abstract.class', 'required.arg'] as $id) {
             try {
                 $container->get($id);
                 self::fail(sprintf('Expected ContainerException for "%s".', $id));
             } catch (ContainerException $e) {
                 self::assertInstanceOf(ContainerExceptionInterface::class, $e);
+                self::assertStringContainsString('Failed to instantiate service', $e->getMessage());
             }
+        }
+    }
+
+    public function testSingletonAndFactoryClassStringsDoNotImplicitlyAutowireDependencies(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton(SystemClock::class, SystemClock::class);
+        $builder->alias(ClockInterface::class, SystemClock::class);
+        $builder->singleton(SampleService::class, SampleService::class);
+        $builder->singleton(NoConstructorService::class, NoConstructorService::class);
+        $builder->singleton('direct.singleton', AutowiredConsumer::class);
+        $builder->factory('direct.factory', AutowiredConsumer::class);
+
+        $container = $builder->build();
+
+        foreach (['direct.singleton', 'direct.factory'] as $id) {
+            try {
+                $container->get($id);
+                self::fail(sprintf('Expected ContainerException because "%s" must not implicitly autowire.', $id));
+            } catch (ContainerException $e) {
+                self::assertStringContainsString('Failed to instantiate service "' . $id . '"', $e->getMessage());
+                self::assertInstanceOf(ArgumentCountError::class, $e->getPrevious());
+            }
+        }
+    }
+
+    public function testDirectAndAutowiredConstructorExceptionWrappingAndContainerExceptionPassThrough(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton(SampleService::class, SampleService::class);
+        $builder->singleton('direct.throwing', ZeroArgThrowingService::class);
+        $builder->singleton('direct.container.exception', ContainerExceptionThrowingService::class);
+        $builder->autowire(ContainerExceptionThrowingService::class);
+
+        $container = $builder->build();
+
+        try {
+            $container->get('direct.throwing');
+            self::fail('Expected ContainerException wrapping direct constructor RuntimeException.');
+        } catch (ContainerException $e) {
+            self::assertStringContainsString('Failed to instantiate service "direct.throwing"', $e->getMessage());
+            self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
+            self::assertSame('direct constructor exploded', $e->getPrevious()->getMessage());
+        }
+
+        try {
+            $container->get('direct.container.exception');
+            self::fail('Expected NotFoundException to propagate unwrapped from direct constructor.');
+        } catch (NotFoundException $e) {
+            self::assertSame('ctor.missing', $e->serviceId());
+        }
+
+        try {
+            $container->get(ContainerExceptionThrowingService::class);
+            self::fail('Expected NotFoundException to propagate unwrapped from autowired constructor.');
+        } catch (NotFoundException $e) {
+            self::assertSame('ctor.missing', $e->serviceId());
         }
     }
 
