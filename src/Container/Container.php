@@ -221,7 +221,9 @@ final class Container implements TaggedContainerInterface
         $arguments = [];
 
         foreach ($constructor->getParameters() as $parameter) {
-            $arguments[] = $this->resolveAutowireParameter($class, $parameter);
+            if (!$parameter->isVariadic()) {
+                $arguments[] = $this->resolveAutowireParameter($class, $parameter);
+            }
         }
 
         try {
