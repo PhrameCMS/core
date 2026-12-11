@@ -237,11 +237,10 @@ final class JsonSchemaValidatorTest extends TestCase
 
     public function testPcreRecursionLimitErrorThrowsDistinctCoreException(): void
     {
-        $previousJit = ini_set('pcre.jit', '0');
+        $previousJit = ini_get('pcre.jit') !== false ? ini_set('pcre.jit', '0') : false;
         $previousRecursionLimit = ini_set('pcre.recursion_limit', '5');
 
         try {
-            self::assertNotFalse($previousJit);
             self::assertNotFalse($previousRecursionLimit);
 
             $this->validator->validate(
