@@ -531,7 +531,7 @@ final readonly class JsonSchemaValidator implements SchemaValidatorInterface
             $escaped .= $char;
         }
 
-        return '/' . $escaped . '/u';
+        return '/' . $escaped . '/uD';
     }
 
     private static function jsonEquals(mixed $left, mixed $right): bool

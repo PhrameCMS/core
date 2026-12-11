@@ -146,6 +146,44 @@ final class JsonSchemaValidatorTest extends TestCase
         self::assertSame('maxLength', $tooLong->errors[0]->keyword);
     }
 
+    public function testPatternDollarAnchorRejectsTrailingNewlineWhilePreservingUnicodeAndExplicitMultiline(): void
+    {
+        $schema = [
+            'type' => 'object',
+            'properties' => [
+                'origin' => ['type' => 'string', 'pattern' => '^https?://[A-Za-z0-9.-]+$'],
+                'unicode' => ['type' => 'string', 'pattern' => '^[a-zæøå]+$'],
+                'explicitNewline' => ['type' => 'string', 'pattern' => '^hello\n$'],
+                'multiline' => ['type' => 'string', 'pattern' => '(?m)^line1$'],
+            ],
+        ];
+
+        self::assertTrue($this->validator->validate([
+            'origin' => 'https://example.com',
+            'unicode' => 'æøå',
+            'explicitNewline' => "hello\n",
+            'multiline' => "line1\nline2",
+        ], $schema)->isValid());
+
+        $trailingLf = $this->validator->validate([
+            'origin' => "https://example.com\n",
+            'unicode' => "æøå\n",
+        ], $schema);
+
+        self::assertFalse($trailingLf->isValid());
+        self::assertSame([
+            ['/origin', 'pattern'],
+            ['/unicode', 'pattern'],
+        ], array_map(static fn($e): array => [$e->path, $e->keyword], $trailingLf->errors));
+
+        $trailingCrLf = $this->validator->validate([
+            'origin' => "https://example.com\r\n",
+        ], $schema);
+
+        self::assertFalse($trailingCrLf->isValid());
+        self::assertSame([['/origin', 'pattern']], array_map(static fn($e): array => [$e->path, $e->keyword], $trailingCrLf->errors));
+    }
+
     public function testInvalidRegexPatternThrowsCoreException(): void
     {
         $this->expectException(CoreException::class);
