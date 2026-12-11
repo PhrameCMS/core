@@ -28,6 +28,10 @@ use PhrameCms\Core\Tests\Container\Fixture\StaticFactory;
 use PhrameCms\Core\Tests\Container\Fixture\ThrowingConstructorService;
 use PhrameCms\Core\Tests\Container\Fixture\UnionRequiredService;
 use PhrameCms\Core\Tests\Container\Fixture\UntypedRequiredService;
+use PhrameCms\Core\Tests\Container\Fixture\VariadicBuiltinService;
+use PhrameCms\Core\Tests\Container\Fixture\VariadicNullableService;
+use PhrameCms\Core\Tests\Container\Fixture\VariadicRegisteredClassService;
+use PhrameCms\Core\Tests\Container\Fixture\VariadicUnregisteredClassService;
 use PhrameCms\Core\Tests\Container\Fixture\ZeroArgThrowingService;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
@@ -710,6 +714,40 @@ final class ContainerTest extends TestCase
         self::assertNull($consumer->optionalService);
         self::assertNull($consumer->optionalLabel);
         self::assertNull($consumer->nullableUnion);
+    }
+
+    public function testAutowireOmitsArgumentsForVariadicParameters(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton(SystemClock::class, SystemClock::class);
+        $builder->alias(ClockInterface::class, SystemClock::class);
+        $builder->autowire(SampleService::class);
+        $builder->autowire(VariadicBuiltinService::class);
+        $builder->autowire(VariadicNullableService::class);
+        $builder->autowire(VariadicUnregisteredClassService::class);
+        $builder->autowire(VariadicRegisteredClassService::class);
+
+        $container = $builder->build();
+
+        $builtin = $container->getTyped(VariadicBuiltinService::class, VariadicBuiltinService::class);
+        self::assertSame($container->getTyped(SampleService::class, SampleService::class), $builtin->sample);
+        self::assertSame([], $builtin->tags);
+
+        $nullable = $container->getTyped(VariadicNullableService::class, VariadicNullableService::class);
+        self::assertSame([], $nullable->tags);
+
+        $unregistered = $container->getTyped(
+            VariadicUnregisteredClassService::class,
+            VariadicUnregisteredClassService::class,
+        );
+        self::assertSame([], $unregistered->items);
+
+        $registered = $container->getTyped(
+            VariadicRegisteredClassService::class,
+            VariadicRegisteredClassService::class,
+        );
+        self::assertSame($container->getTyped(ClockInterface::class, ClockInterface::class), $registered->clock);
+        self::assertSame([], $registered->items);
     }
 
     public function testAutowireDetectsCircularDependencies(): void
