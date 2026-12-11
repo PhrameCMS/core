@@ -44,6 +44,7 @@ final class OperationDtosTest extends TestCase
         self::assertSame([], $defaultMeta->requiredPermissions);
         self::assertFalse($defaultMeta->mutatesState);
         self::assertFalse($defaultMeta->supportsDryRun);
+        self::assertTrue($defaultMeta->supportsProposals);
 
         $mutatingMeta = new OperationMetadata(
             name: 'entity.create',
@@ -53,11 +54,13 @@ final class OperationDtosTest extends TestCase
             requiredPermissions: ['entity.create'],
             mutatesState: true,
             supportsDryRun: true,
+            supportsProposals: false,
         );
 
         self::assertSame(['entity.create'], $mutatingMeta->requiredPermissions);
         self::assertTrue($mutatingMeta->mutatesState);
         self::assertTrue($mutatingMeta->supportsDryRun);
+        self::assertFalse($mutatingMeta->supportsProposals);
     }
 
     public function testExecutionContextAndOperationRequest(): void

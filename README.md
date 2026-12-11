@@ -24,7 +24,7 @@ composer require phramecms/core
 - **Topological Module Loader & Lifecycle**: Resolves `ModuleInterface` dependency graphs deterministically, rejects missing or circular dependencies, and runs clean two-phase booting (`register()` -> `boot()`) via `Kernel`.
 - **PSR-14 Event & Alter Bus**: Priority-ordered typed events (`EventDispatcher`, `ListenerProvider`, `AlterEvent`, `EventSubscriberInterface`, `EventSubscription`) enabling Drupal-style alterability without global procedural hooks.
 - **AI-First Operation Pipeline & Contracts**:
-  - `OperationInterface` with self-describing JSON Schema (`OperationMetadata`) for inputs/outputs, `requiredPermissions`, `mutatesState`, and `supportsDryRun`.
+  - `OperationInterface` with self-describing JSON Schema (`OperationMetadata`) for inputs/outputs, `requiredPermissions`, `mutatesState`, `supportsDryRun`, `discoveryPermissionPatterns`, and `supportsProposals`.
   - Centralized `OperationBus` enforcing Actor/Policy authorization, strict JSON Schema validation (`SchemaValidatorInterface` / `JsonSchemaValidator`), optional `ExecutionContext::$idempotencyKey` deduplication (`IdempotencyStoreInterface`), dry-run previewing, and immutable audit emission (`AuditLoggerInterface`).
 - **Kernel Contracts**: `ActorInterface` (`ActorType::Human`, `ActorType::Agent`, `ActorType::System`), `PolicyEnforcerInterface` (fail-closed — unbound by default in `Kernel`; `AllowAllPolicyEnforcer` is available for explicit dev/test wiring), `OperationVisibilityEnforcerInterface`, `AuditLoggerInterface`, `SchemaValidatorInterface`, `IdempotencyStoreInterface`, `EventSubscriberInterface`, `DisplayableInterface`, and PSR-20 `\Psr\Clock\ClockInterface` (`SystemClock`).
 

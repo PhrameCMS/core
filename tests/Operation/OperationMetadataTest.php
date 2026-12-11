@@ -24,11 +24,12 @@ final class OperationMetadataTest extends TestCase
         self::assertSame([], $metadata->requiredPermissions);
         self::assertFalse($metadata->mutatesState);
         self::assertFalse($metadata->supportsDryRun);
+        self::assertTrue($metadata->supportsProposals);
     }
 
-    public function testBackwardCompatiblePositionalConstructionDefaultsDiscoveryPatterns(): void
+    public function testBackwardCompatiblePositionalConstructionDefaultsDiscoveryPatternsAndSupportsProposals(): void
     {
-        $metadata = new OperationMetadata(
+        $sevenArgMetadata = new OperationMetadata(
             'entity.update',
             'Update an entity',
             ['type' => 'object'],
@@ -38,10 +39,61 @@ final class OperationMetadataTest extends TestCase
             true,
         );
 
-        self::assertSame(['entity.access'], $metadata->requiredPermissions);
+        self::assertSame(['entity.access'], $sevenArgMetadata->requiredPermissions);
+        self::assertTrue($sevenArgMetadata->mutatesState);
+        self::assertTrue($sevenArgMetadata->supportsDryRun);
+        self::assertSame([], $sevenArgMetadata->discoveryPermissionPatterns);
+        self::assertTrue($sevenArgMetadata->supportsProposals);
+
+        $eightArgMetadata = new OperationMetadata(
+            'config.set',
+            'Set config',
+            ['type' => 'object'],
+            ['type' => 'object'],
+            [],
+            true,
+            true,
+            ['config.write'],
+        );
+
+        self::assertSame(['config.write'], $eightArgMetadata->discoveryPermissionPatterns);
+        self::assertTrue($eightArgMetadata->supportsProposals);
+
+        $nineArgMetadata = new OperationMetadata(
+            'user.set_password',
+            'Set user password',
+            ['type' => 'object'],
+            ['type' => 'object'],
+            ['user.write'],
+            true,
+            true,
+            [],
+            false,
+        );
+
+        self::assertFalse($nineArgMetadata->supportsProposals);
+    }
+
+    public function testSupportsProposalsCanBeOptedOutAndIsReadonly(): void
+    {
+        $metadata = new OperationMetadata(
+            name: 'user.set_password',
+            description: 'Set a user password',
+            inputSchema: ['type' => 'object'],
+            outputSchema: ['type' => 'object'],
+            requiredPermissions: ['user.write'],
+            mutatesState: true,
+            supportsDryRun: true,
+            supportsProposals: false,
+        );
+
         self::assertTrue($metadata->mutatesState);
         self::assertTrue($metadata->supportsDryRun);
-        self::assertSame([], $metadata->discoveryPermissionPatterns);
+        self::assertFalse($metadata->supportsProposals);
+
+        $property = new ReflectionProperty(OperationMetadata::class, 'supportsProposals');
+        self::assertTrue($property->isReadOnly());
+        self::assertTrue($property->isPublic());
     }
 
     public function testCustomDiscoveryPermissionPatternsArePreservedImmutably(): void
