@@ -200,6 +200,82 @@ final class JsonSchemaValidatorTest extends TestCase
         );
     }
 
+    public function testPcreBacktrackLimitErrorThrowsDistinctCoreException(): void
+    {
+        $previousBacktrackLimit = ini_set('pcre.backtrack_limit', '10');
+
+        try {
+            self::assertNotFalse($previousBacktrackLimit);
+
+            $this->validator->validate(
+                ['nested' => ['field' => str_repeat('a', 50) . 'c']],
+                [
+                    'type' => 'object',
+                    'properties' => [
+                        'nested' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'field' => ['type' => 'string', 'pattern' => '(?:a+)+$'],
+                            ],
+                        ],
+                    ],
+                ],
+            );
+            self::fail('Expected CoreException when PCRE backtrack limit is exhausted.');
+        } catch (CoreException $e) {
+            self::assertStringContainsString('PCRE runtime limit', $e->getMessage());
+            self::assertStringContainsString('Backtrack limit exhausted', $e->getMessage());
+            self::assertStringContainsString('/nested/field', $e->getMessage());
+            self::assertStringContainsString('(?:a+)+$', $e->getMessage());
+            self::assertStringNotContainsString('Invalid JSON Schema regex pattern', $e->getMessage());
+        } finally {
+            if ($previousBacktrackLimit !== false) {
+                ini_set('pcre.backtrack_limit', $previousBacktrackLimit);
+            }
+        }
+    }
+
+    public function testPcreRecursionLimitErrorThrowsDistinctCoreException(): void
+    {
+        $previousJit = ini_set('pcre.jit', '0');
+        $previousRecursionLimit = ini_set('pcre.recursion_limit', '5');
+
+        try {
+            self::assertNotFalse($previousJit);
+            self::assertNotFalse($previousRecursionLimit);
+
+            $this->validator->validate(
+                ['nested' => ['field' => str_repeat('a', 20) . str_repeat('b', 20)]],
+                [
+                    'type' => 'object',
+                    'properties' => [
+                        'nested' => [
+                            'type' => 'object',
+                            'properties' => [
+                                'field' => ['type' => 'string', 'pattern' => '^(a(?1)?b)$'],
+                            ],
+                        ],
+                    ],
+                ],
+            );
+            self::fail('Expected CoreException when PCRE recursion limit is exhausted.');
+        } catch (CoreException $e) {
+            self::assertStringContainsString('PCRE runtime limit', $e->getMessage());
+            self::assertStringContainsString('Recursion limit exhausted', $e->getMessage());
+            self::assertStringContainsString('/nested/field', $e->getMessage());
+            self::assertStringContainsString('^(a(?1)?b)$', $e->getMessage());
+            self::assertStringNotContainsString('Invalid JSON Schema regex pattern', $e->getMessage());
+        } finally {
+            if ($previousRecursionLimit !== false) {
+                ini_set('pcre.recursion_limit', $previousRecursionLimit);
+            }
+
+            if ($previousJit !== false) {
+                ini_set('pcre.jit', $previousJit);
+            }
+        }
+    }
+
     public function testValidatesNumericMinimumAndMaximum(): void
     {
         $schema = [

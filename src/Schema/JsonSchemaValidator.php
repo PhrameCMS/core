@@ -221,6 +221,21 @@ final readonly class JsonSchemaValidator implements SchemaValidatorInterface
                     return;
                 }
 
+                if (
+                    $pregError === PREG_BACKTRACK_LIMIT_ERROR
+                    || $pregError === PREG_RECURSION_LIMIT_ERROR
+                    || $pregError === PREG_JIT_STACKLIMIT_ERROR
+                ) {
+                    throw new CoreException(
+                        sprintf(
+                            'JSON Schema regex pattern "%s" failed at "%s" due to PCRE runtime limit (%s).',
+                            $schema['pattern'],
+                            $path,
+                            preg_last_error_msg(),
+                        ),
+                    );
+                }
+
                 throw new CoreException(
                     sprintf('Invalid JSON Schema regex pattern "%s" at "%s".', $schema['pattern'], $path),
                 );
