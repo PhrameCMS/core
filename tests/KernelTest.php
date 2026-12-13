@@ -14,6 +14,8 @@ use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
@@ -28,6 +30,8 @@ use PhrameCms\Core\Exception\CoreException;
 use PhrameCms\Core\Exception\MissingDependencyException;
 use PhrameCms\Core\Exception\NotFoundException;
 use PhrameCms\Core\Kernel;
+use PhrameCms\Core\Logging\AmbientLogContextStore;
+use PhrameCms\Core\Logging\NullLoggerChannelFactory;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\InMemoryIdempotencyStore;
 use PhrameCms\Core\Operation\OperationBus;
@@ -46,6 +50,9 @@ use Psr\Clock\ClockInterface;
 use Psr\Container\ContainerInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\EventDispatcher\ListenerProviderInterface;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use RuntimeException;
 use stdClass;
 
@@ -881,6 +888,132 @@ final class KernelTest extends TestCase
             self::assertStringContainsString(ListenerProviderInterface::class, $e->getMessage());
             self::assertStringContainsString('stdClass', $e->getMessage());
         }
+    }
+
+    public function testRegistersDefaultLoggingServicesAndAllowsModuleOverrideOfLoggerChannelFactory(): void
+    {
+        $defaultKernel = new Kernel();
+        $defaultKernel->boot();
+        $defaultContainer = $defaultKernel->container();
+
+        self::assertInstanceOf(AmbientLogContextStore::class, $defaultContainer->get(LogContextStoreInterface::class));
+        self::assertInstanceOf(NullLoggerChannelFactory::class, $defaultContainer->get(LoggerChannelFactoryInterface::class));
+        self::assertInstanceOf(NullLogger::class, $defaultContainer->get(LoggerInterface::class));
+
+        $appLogger = new class extends AbstractLogger {
+            /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
+            public array $records = [];
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->records[] = ['level' => $level, 'message' => (string) $message, 'context' => $context];
+            }
+        };
+
+        $coreLogger = new class extends AbstractLogger {
+            /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
+            public array $records = [];
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->records[] = ['level' => $level, 'message' => (string) $message, 'context' => $context];
+            }
+        };
+
+        $customFactory = new readonly class ($appLogger, $coreLogger) implements LoggerChannelFactoryInterface {
+            public function __construct(
+                private LoggerInterface $appLogger,
+                private LoggerInterface $coreLogger,
+            ) {}
+
+            public function channel(string $channel): LoggerInterface
+            {
+                return match ($channel) {
+                    'app' => $this->appLogger,
+                    'core' => $this->coreLogger,
+                    default => new NullLogger(),
+                };
+            }
+        };
+
+        $failingOp = new readonly class implements OperationInterface {
+            public function metadata(): OperationMetadata
+            {
+                return new OperationMetadata(
+                    name: 'demo.fail',
+                    description: 'Always fails',
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                );
+            }
+
+            public function execute(array $input, ExecutionContext $context): OperationResult
+            {
+                throw new RuntimeException('boom-from-kernel');
+            }
+        };
+
+        $kernel = new Kernel([
+            new RecordingModule(
+                name: 'custom-logging',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($customFactory, $failingOp): void {
+                    $builder->singleton(LoggerChannelFactoryInterface::class, static fn(): LoggerChannelFactoryInterface => $customFactory);
+                    $builder->singleton(AllowAllPolicyEnforcer::class, AllowAllPolicyEnforcer::class);
+                    $builder->alias(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
+                    $builder->singleton('op.demo.fail', static fn(): OperationInterface => $failingOp, [OperationRegistry::OPERATION_TAG]);
+                },
+            ),
+        ]);
+        $kernel->boot();
+        $container = $kernel->container();
+
+        self::assertSame($customFactory, $container->get(LoggerChannelFactoryInterface::class));
+        self::assertSame($appLogger, $container->get(LoggerInterface::class));
+
+        $bus = $container->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $bus);
+
+        $actor = new readonly class implements ActorInterface {
+            public function id(): string
+            {
+                return 'user:1';
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Human;
+            }
+
+            public function scopes(): array
+            {
+                return [];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'demo.fail',
+                input: [],
+                context: new ExecutionContext(actor: $actor, correlationId: 'corr-kernel-log'),
+            ));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException) {
+            // Expected
+        }
+
+        self::assertCount(1, $coreLogger->records);
+        self::assertSame('error', $coreLogger->records[0]['level']);
+        self::assertSame('demo.fail', $coreLogger->records[0]['context']['operation'] ?? null);
     }
 
     /**

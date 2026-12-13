@@ -12,12 +12,14 @@ use PhrameCms\Core\Audit\NullAuditLogger;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Exception\OperationNotFoundException;
 use PhrameCms\Core\Exception\ValidationException;
+use PhrameCms\Core\Logging\AmbientLogContextStore;
 use PhrameCms\Core\Operation\ExecutionContext;
 use PhrameCms\Core\Operation\InMemoryIdempotencyStore;
 use PhrameCms\Core\Operation\OperationBus;
@@ -26,11 +28,15 @@ use PhrameCms\Core\Operation\OperationRegistry;
 use PhrameCms\Core\Operation\OperationRequest;
 use PhrameCms\Core\Operation\OperationResult;
 use PhrameCms\Core\Schema\JsonSchemaValidator;
+use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
 use PhrameCms\Core\Security\ActorType;
 use PhrameCms\Core\Security\AllowAllPolicyEnforcer;
 use PHPUnit\Framework\TestCase;
 use Psr\Clock\ClockInterface;
+use Psr\Log\AbstractLogger;
+use Psr\Log\LoggerInterface;
+use Psr\Log\LogLevel;
 use RuntimeException;
 
 final class OperationBusTest extends TestCase
@@ -955,5 +961,353 @@ final class OperationBusTest extends TestCase
                 return $this->fixed;
             }
         };
+    }
+
+    public function testOperationBusScopesAmbientLogContextAcrossNestedExecutionsAndExceptions(): void
+    {
+        $logContext = new AmbientLogContextStore();
+        $logContext->set('transport', 'http');
+
+        $capturedOuter = null;
+        $capturedInner = null;
+        $capturedAfterInner = null;
+
+        $registry = new OperationRegistry();
+        $bus = new OperationBus(
+            registry: $registry,
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new InMemoryAuditLogger(),
+            logContext: $logContext,
+        );
+
+        $registry->register($this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'inner.op',
+                description: 'Inner op',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+            ),
+            handler: static function () use ($logContext, &$capturedInner): OperationResult {
+                $capturedInner = $logContext->all();
+
+                return new OperationResult();
+            },
+        ));
+
+        $registry->register($this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'outer.op',
+                description: 'Outer op',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+            ),
+            handler: function () use ($bus, $logContext, &$capturedOuter, &$capturedAfterInner): OperationResult {
+                $capturedOuter = $logContext->all();
+
+                $bus->execute(new OperationRequest(
+                    operation: 'inner.op',
+                    input: [],
+                    context: new ExecutionContext(
+                        actor: $this->createActor('agent:inner', ActorType::Agent),
+                        correlationId: 'corr-inner',
+                    ),
+                ));
+
+                $capturedAfterInner = $logContext->all();
+
+                return new OperationResult();
+            },
+        ));
+
+        $registry->register($this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'failing.op',
+                description: 'Failing op',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+            ),
+            handler: static function (): OperationResult {
+                throw new RuntimeException('fail-context');
+            },
+        ));
+
+        $bus->execute(new OperationRequest(
+            operation: 'outer.op',
+            input: [],
+            context: new ExecutionContext(
+                actor: $this->createActor('user:outer', ActorType::Human),
+                correlationId: 'corr-outer',
+            ),
+        ));
+
+        self::assertSame([
+            'transport' => 'http',
+            'correlation_id' => 'corr-outer',
+            'operation' => 'outer.op',
+            'actor_id' => 'user:outer',
+            'actor_type' => 'human',
+        ], $capturedOuter);
+
+        self::assertSame([
+            'transport' => 'http',
+            'correlation_id' => 'corr-inner',
+            'operation' => 'inner.op',
+            'actor_id' => 'agent:inner',
+            'actor_type' => 'agent',
+        ], $capturedInner);
+
+        self::assertSame($capturedOuter, $capturedAfterInner);
+        self::assertSame(['transport' => 'http'], $logContext->all());
+
+        $failingContext = new AmbientLogContextStore();
+        $failingContext->set('transport', 'mcp');
+        $failingBus = new OperationBus(
+            registry: $registry,
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new InMemoryAuditLogger(),
+            logContext: $failingContext,
+        );
+
+        try {
+            $failingBus->execute(new OperationRequest(
+                operation: 'failing.op',
+                input: [],
+                context: new ExecutionContext(
+                    actor: $this->createActor('user:fail', ActorType::Human),
+                    correlationId: 'corr-fail',
+                ),
+            ));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException) {
+            // Expected
+        }
+
+        self::assertSame(['transport' => 'mcp'], $failingContext->all());
+    }
+
+    public function testOperationBusLogsUnexpectedExceptionsAtErrorAndExpectedRejectionsAtDebug(): void
+    {
+        $recordingLogger = new class extends AbstractLogger {
+            /** @var list<array{channel: string, level: mixed, message: string, context: array<mixed>}> */
+            public array $records = [];
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->records[] = [
+                    'channel' => OperationBus::LOG_CHANNEL,
+                    'level' => $level,
+                    'message' => (string) $message,
+                    'context' => $context,
+                ];
+            }
+        };
+
+        $loggerFactory = new class ($recordingLogger) implements LoggerChannelFactoryInterface {
+            /** @var list<string> */
+            public array $requestedChannels = [];
+
+            public function __construct(
+                private readonly LoggerInterface $logger,
+            ) {}
+
+            public function channel(string $channel): LoggerInterface
+            {
+                $this->requestedChannels[] = $channel;
+
+                return $this->logger;
+            }
+        };
+
+        $logContext = new AmbientLogContextStore();
+        $idempotencyStore = new InMemoryIdempotencyStore();
+
+        $ops = [
+            $this->createOperation(
+                metadata: new OperationMetadata(
+                    name: 'op.runtime_error',
+                    description: 'Throws RuntimeException',
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                    supportsDryRun: true,
+                ),
+                handler: static function (): OperationResult {
+                    throw new RuntimeException('db crashed');
+                },
+            ),
+            $this->createOperation(
+                metadata: new OperationMetadata(
+                    name: 'op.step6_auth',
+                    description: 'Throws AuthorizationException in step 6',
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                ),
+                handler: static function (array $input, ExecutionContext $ctx): OperationResult {
+                    throw AuthorizationException::denied($ctx->actor->id(), 'op.step6_auth', ['special.perm']);
+                },
+            ),
+            $this->createOperation(
+                metadata: new OperationMetadata(
+                    name: 'op.step6_validation',
+                    description: 'Throws ValidationException in step 6',
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                ),
+                handler: static function (): OperationResult {
+                    throw ValidationException::fromResult(ValidationResult::invalid([
+                        new ValidationError('/name', 'Invalid name', 'format'),
+                    ]));
+                },
+            ),
+            $this->createOperation(
+                metadata: new OperationMetadata(
+                    name: 'op.no_dry_run',
+                    description: 'Rejects dryRun',
+                    inputSchema: ['type' => 'object', 'required' => ['title'], 'properties' => ['title' => ['type' => 'string']]],
+                    outputSchema: ['type' => 'object'],
+                    supportsDryRun: false,
+                ),
+                handler: static fn(): OperationResult => new OperationResult(data: ['ok' => true]),
+            ),
+        ];
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry($ops),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new InMemoryAuditLogger(),
+            idempotencyStore: $idempotencyStore,
+            loggerFactory: $loggerFactory,
+            logContext: $logContext,
+        );
+
+        $actor = $this->createActor('user:1');
+
+        // 1. Unexpected step-6 RuntimeException -> error
+        try {
+            $bus->execute(new OperationRequest('op.runtime_error', [], new ExecutionContext($actor, 'c-1', dryRun: true)));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException) {
+        }
+
+        // 2. Step-6 AuthorizationException -> debug (never error)
+        try {
+            $bus->execute(new OperationRequest('op.step6_auth', [], new ExecutionContext($actor, 'c-2')));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException) {
+        }
+
+        // 3. Step-6 ValidationException -> debug (never error)
+        try {
+            $bus->execute(new OperationRequest('op.step6_validation', [], new ExecutionContext($actor, 'c-3')));
+            self::fail('Expected ValidationException.');
+        } catch (ValidationException) {
+        }
+
+        // 4. Step-3 unsupported dryRun -> debug
+        try {
+            $bus->execute(new OperationRequest('op.no_dry_run', ['title' => 'Hi'], new ExecutionContext($actor, 'c-4', dryRun: true)));
+            self::fail('Expected ValidationException.');
+        } catch (ValidationException) {
+        }
+
+        // 5. Step-4 schema validation -> debug
+        try {
+            $bus->execute(new OperationRequest('op.no_dry_run', [], new ExecutionContext($actor, 'c-5')));
+            self::fail('Expected ValidationException.');
+        } catch (ValidationException) {
+        }
+
+        // 6. Step-5 idempotency replay -> debug
+        $bus->execute(new OperationRequest('op.no_dry_run', ['title' => 'Hi'], new ExecutionContext($actor, 'c-6', idempotencyKey: 'idem-1')));
+        $bus->execute(new OperationRequest('op.no_dry_run', ['title' => 'Hi'], new ExecutionContext($actor, 'c-7', idempotencyKey: 'idem-1')));
+
+        self::assertCount(6, $recordingLogger->records);
+
+        self::assertSame(LogLevel::ERROR, $recordingLogger->records[0]['level']);
+        self::assertSame('op.runtime_error', $recordingLogger->records[0]['context']['operation'] ?? null);
+        self::assertInstanceOf(RuntimeException::class, $recordingLogger->records[0]['context']['exception'] ?? null);
+        self::assertTrue($recordingLogger->records[0]['context']['dry_run'] ?? false);
+
+        self::assertSame(LogLevel::DEBUG, $recordingLogger->records[1]['level']);
+        self::assertSame(AuthorizationException::class, $recordingLogger->records[1]['context']['exception'] ?? null);
+
+        self::assertSame(LogLevel::DEBUG, $recordingLogger->records[2]['level']);
+        self::assertSame(ValidationException::class, $recordingLogger->records[2]['context']['exception'] ?? null);
+
+        self::assertSame(LogLevel::DEBUG, $recordingLogger->records[3]['level']);
+        self::assertTrue($recordingLogger->records[3]['context']['dry_run'] ?? false);
+
+        self::assertSame(LogLevel::DEBUG, $recordingLogger->records[4]['level']);
+        self::assertSame(1, $recordingLogger->records[4]['context']['error_count'] ?? null);
+
+        self::assertSame(LogLevel::DEBUG, $recordingLogger->records[5]['level']);
+        self::assertSame('idem-1', $recordingLogger->records[5]['context']['idempotency_key'] ?? null);
+
+        self::assertSame(['core', 'core', 'core', 'core', 'core', 'core'], $loggerFactory->requestedChannels);
+
+        // 7. Step-2 AuthorizationException -> debug; unexpected Step-2 RuntimeException -> error
+        $step2Logger = new class extends AbstractLogger {
+            /** @var list<array{level: mixed, context: array<mixed>}> */
+            public array $records = [];
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->records[] = ['level' => $level, 'context' => $context];
+            }
+        };
+        $step2Factory = new readonly class ($step2Logger) implements LoggerChannelFactoryInterface {
+            public function __construct(private LoggerInterface $logger) {}
+
+            public function channel(string $channel): LoggerInterface
+            {
+                return $this->logger;
+            }
+        };
+
+        $denyingBus = new OperationBus(
+            registry: new OperationRegistry([$ops[0]]),
+            policyEnforcer: new readonly class implements PolicyEnforcerInterface {
+                public function assertAllowed(ActorInterface $actor, string $operation, array $requiredPermissions, array $context = []): void
+                {
+                    throw AuthorizationException::denied($actor->id(), $operation, $requiredPermissions);
+                }
+            },
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new InMemoryAuditLogger(),
+            loggerFactory: $step2Factory,
+        );
+
+        try {
+            $denyingBus->execute(new OperationRequest('op.runtime_error', [], new ExecutionContext($actor, 'c-auth')));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException) {
+        }
+
+        $crashingPolicyBus = new OperationBus(
+            registry: new OperationRegistry([$ops[0]]),
+            policyEnforcer: new readonly class implements PolicyEnforcerInterface {
+                public function assertAllowed(ActorInterface $actor, string $operation, array $requiredPermissions, array $context = []): void
+                {
+                    throw new RuntimeException('policy backend down');
+                }
+            },
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new InMemoryAuditLogger(),
+            loggerFactory: $step2Factory,
+        );
+
+        try {
+            $crashingPolicyBus->execute(new OperationRequest('op.runtime_error', [], new ExecutionContext($actor, 'c-pol')));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException) {
+        }
+
+        self::assertCount(2, $step2Logger->records);
+        self::assertSame(LogLevel::DEBUG, $step2Logger->records[0]['level']);
+        self::assertSame(AuthorizationException::class, $step2Logger->records[0]['context']['exception'] ?? null);
+        self::assertSame(LogLevel::ERROR, $step2Logger->records[1]['level']);
+        self::assertInstanceOf(RuntimeException::class, $step2Logger->records[1]['context']['exception'] ?? null);
     }
 }

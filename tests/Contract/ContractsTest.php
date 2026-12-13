@@ -10,6 +10,8 @@ use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\OperationVisibilityEnforcerInterface;
@@ -37,6 +39,8 @@ final class ContractsTest extends TestCase
             OperationInterface::class,
             SchemaValidatorInterface::class,
             IdempotencyStoreInterface::class,
+            LoggerChannelFactoryInterface::class,
+            LogContextStoreInterface::class,
         ] as $interface) {
             self::assertTrue(interface_exists($interface), $interface . ' should exist.');
         }
@@ -60,5 +64,11 @@ final class ContractsTest extends TestCase
 
         self::assertTrue($reflection->isSubclassOf(PolicyEnforcerInterface::class));
         self::assertTrue($reflection->hasMethod('canDiscover'));
+    }
+
+    public function testLoggerChannelFactoryConstants(): void
+    {
+        self::assertSame('app', LoggerChannelFactoryInterface::DEFAULT_CHANNEL);
+        self::assertSame('/\A[a-z][a-z0-9_.-]{0,63}\z/', LoggerChannelFactoryInterface::CHANNEL_NAME_PATTERN);
     }
 }
