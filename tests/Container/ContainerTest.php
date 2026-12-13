@@ -898,4 +898,301 @@ final class ContainerTest extends TestCase
             self::assertSame('constructor exploded', $e->getPrevious()->getMessage());
         }
     }
+
+    public function testBindingPriorityPreventsLowerPriorityOverridesAcrossDefinitionsAndAliases(): void
+    {
+        $builder = new ContainerBuilder();
+
+        // High-priority singleton registered BEFORE default-priority singleton & alias
+        $builder->singleton(
+            'svc.override',
+            static fn(): string => 'override-value',
+            ['winning.tag'],
+            priority: ContainerBuilderInterface::PRIORITY_OVERRIDE,
+        );
+        $builder->singleton(
+            'svc.override',
+            static fn(): string => 'default-value',
+            ['losing.tag'],
+            priority: ContainerBuilderInterface::PRIORITY_DEFAULT,
+        );
+        $builder->alias('svc.override', 'other.target', priority: 50);
+
+        // Equal priority remains last-write-wins
+        $builder->singleton('svc.tie', static fn(): string => 'first', priority: 10);
+        $builder->singleton('svc.tie', static fn(): string => 'second', priority: 10);
+
+        // Alias registered at high priority cannot be clobbered by lower-priority alias or definition
+        $builder->singleton('target.high', static fn(): string => 'high-target');
+        $builder->singleton('target.low', static fn(): string => 'low-target');
+        $builder->alias('svc.alias', 'target.high', priority: ContainerBuilderInterface::PRIORITY_OVERRIDE);
+        $builder->alias('svc.alias', 'target.low', priority: ContainerBuilderInterface::PRIORITY_DEFAULT);
+        $builder->singleton('svc.alias', static fn(): string => 'low-definition', priority: 99);
+
+        // Factory and autowire also respect priority
+        $builder->factory('svc.factory', static fn(): string => 'factory-high', priority: 20);
+        $builder->factory('svc.factory', static fn(): string => 'factory-low', priority: 19);
+
+        $builder->singleton(SampleService::class, static fn(): string => 'custom-override', priority: 50);
+        $builder->autowire(SampleService::class, ['losing.autowire.tag'], shared: true, priority: 0);
+
+        $container = $builder->build();
+
+        self::assertSame('override-value', $container->get('svc.override'));
+        self::assertSame(['override-value'], $container->tagged('winning.tag'));
+        self::assertSame([], $container->tagged('losing.tag'));
+        self::assertSame('second', $container->get('svc.tie'));
+        self::assertSame('high-target', $container->get('svc.alias'));
+        self::assertSame('factory-high', $container->get('svc.factory'));
+        self::assertSame('custom-override', $container->get(SampleService::class));
+        self::assertSame([], $container->tagged('losing.autowire.tag'));
+    }
+
+    public function testBuilderHasAndUntagInspectAndMutateRegistrations(): void
+    {
+        $builder = new ContainerBuilder();
+
+        self::assertFalse($builder->has('missing'));
+
+        $builder->singleton('concrete', static fn(): string => 'ok', ['group.a', 'group.b']);
+        $builder->singleton('second', static fn(): string => 'two');
+        $builder->tag('second', 'group.a', priority: 10);
+        $builder->alias('valid.alias', 'concrete');
+        $builder->alias('chained.alias', 'valid.alias');
+        $builder->alias('dangling.alias', 'nonexistent');
+        $builder->alias('cycle.a', 'cycle.b');
+        $builder->alias('cycle.b', 'cycle.a');
+
+        self::assertTrue($builder->has('concrete'));
+        self::assertTrue($builder->has('valid.alias'));
+        self::assertTrue($builder->has('chained.alias'));
+        self::assertFalse($builder->has('dangling.alias'));
+        self::assertFalse($builder->has('cycle.a'));
+
+        // Untagging removes only the targeted service from that tag; missing tags/IDs are safe no-ops
+        $builder->untag('concrete', 'group.a');
+        $builder->untag('concrete', 'group.b');
+        $builder->untag('missing', 'group.a');
+        $builder->untag('concrete', 'nonexistent.tag');
+
+        $container = $builder->build();
+
+        self::assertSame(['two'], $container->tagged('group.a'));
+        self::assertSame([], $container->tagged('group.b'));
+    }
+
+    public function testDecorateWrapsConcreteSingletonsFactoriesAndAutowiredServicesInPriorityOrder(): void
+    {
+        $builder = new ContainerBuilder();
+
+        // Register decorators BEFORE the service itself to verify order independence
+        $builder->decorate('pipeline', static fn(string $inner): string => $inner . '->high', priority: 100);
+        $builder->decorate('pipeline', static fn(string $inner): string => $inner . '->default1', priority: 0);
+        $builder->decorate('pipeline', static fn(string $inner): string => $inner . '->default2', priority: 0);
+        $builder->decorate('pipeline', static fn(string $inner): string => $inner . '->low', priority: -10);
+
+        $calls = 0;
+        $builder->singleton('pipeline', static function () use (&$calls): string {
+            ++$calls;
+
+            return 'base';
+        });
+
+        // Factory decoration runs on every resolution
+        $factoryCounter = 0;
+        $builder->factory('counter', static function () use (&$factoryCounter): int {
+            return ++$factoryCounter;
+        });
+        $builder->decorate('counter', static fn(int $inner): int => $inner * 10);
+
+        // Autowired service decoration preserves autowiring and singleton caching
+        $builder->singleton(ClockInterface::class, SystemClock::class);
+        $builder->autowire(SampleService::class);
+        $builder->autowire(AutowiredConsumer::class);
+        $builder->decorate(
+            AutowiredConsumer::class,
+            static function (AutowiredConsumer $inner, TaggedContainerInterface $container): stdClass {
+                $wrapper = new stdClass();
+                $wrapper->inner = $inner;
+                $wrapper->hasClock = $container->has(ClockInterface::class);
+
+                return $wrapper;
+            },
+        );
+
+        // Building twice does not mutate builder state or duplicate decorators
+        $firstBuild = $builder->build();
+        $container = $builder->build();
+
+        // Lowest priority wraps innermost, highest wraps outermost (applied last -> executes first)
+        self::assertSame('base->low->default1->default2->high', $firstBuild->get('pipeline'));
+        $firstPipeline = $container->get('pipeline');
+        $secondPipeline = $container->get('pipeline');
+        self::assertSame('base->low->default1->default2->high', $firstPipeline);
+        self::assertSame($firstPipeline, $secondPipeline);
+        self::assertSame(2, $calls); // once per built container
+
+        self::assertSame(10, $container->get('counter'));
+        self::assertSame(20, $container->get('counter'));
+
+        $wrapped1 = $container->get(AutowiredConsumer::class);
+        $wrapped2 = $container->get(AutowiredConsumer::class);
+        self::assertInstanceOf(stdClass::class, $wrapped1);
+        self::assertSame($wrapped1, $wrapped2);
+        self::assertInstanceOf(AutowiredConsumer::class, $wrapped1->inner);
+        self::assertTrue($wrapped1->hasClock);
+    }
+
+    public function testDecorateOnAliasIsScopedToThatAliasAndPreservesSiblingAliasesAndSharedSemantics(): void
+    {
+        $builder = new ContainerBuilder();
+
+        $instantiations = 0;
+        $builder->singleton('db.audit', static function () use (&$instantiations): stdClass {
+            ++$instantiations;
+            $obj = new stdClass();
+            $obj->kind = 'db-audit';
+
+            return $obj;
+        });
+        $builder->alias('audit.logger', 'db.audit');
+        $builder->alias('audit.repository', 'db.audit');
+
+        $builder->decorate('audit.logger', static function (stdClass $inner): stdClass {
+            $wrapper = new stdClass();
+            $wrapper->kind = 'siem-wrapper';
+            $wrapper->inner = $inner;
+
+            return $wrapper;
+        });
+
+        // Factory alias preserves non-shared semantics when decorated
+        $factoryCount = 0;
+        $builder->factory('raw.factory', static function () use (&$factoryCount): int {
+            return ++$factoryCount;
+        });
+        $builder->alias('aliased.factory', 'raw.factory');
+        $builder->decorate('aliased.factory', static fn(int $inner): string => 'wrapped-' . $inner);
+
+        $container = $builder->build();
+
+        $logger1 = $container->get('audit.logger');
+        $logger2 = $container->get('audit.logger');
+        $repository = $container->get('audit.repository');
+        $concrete = $container->get('db.audit');
+
+        self::assertInstanceOf(stdClass::class, $logger1);
+        self::assertInstanceOf(stdClass::class, $repository);
+        self::assertSame($logger1, $logger2);
+        self::assertSame('siem-wrapper', $logger1->kind);
+        self::assertSame($concrete, $logger1->inner);
+        self::assertSame($concrete, $repository);
+        self::assertSame('db-audit', $repository->kind);
+        self::assertSame(1, $instantiations);
+
+        self::assertSame('wrapped-1', $container->get('aliased.factory'));
+        self::assertSame('wrapped-2', $container->get('aliased.factory'));
+    }
+
+    public function testDecorateSupportsMultiHopChainedAliasesAndConcreteDecoratorsTogether(): void
+    {
+        $builder = new ContainerBuilder();
+
+        $builder->singleton('concrete', static fn(): string => 'root');
+        $builder->alias('hop.mid', 'concrete');
+        $builder->alias('hop.top', 'hop.mid');
+        $builder->alias('hop.passthrough', 'hop.top');
+
+        $builder->decorate('concrete', static fn(string $v): string => $v . ':concrete');
+        $builder->decorate('hop.mid', static fn(string $v): string => $v . ':mid');
+        $builder->decorate('hop.top', static fn(string $v): string => $v . ':top');
+
+        $container = $builder->build();
+
+        self::assertTrue($container->has('hop.passthrough'));
+        self::assertSame('root:concrete', $container->get('concrete'));
+        self::assertSame('root:concrete:mid', $container->get('hop.mid'));
+        self::assertSame('root:concrete:mid:top', $container->get('hop.top'));
+        self::assertSame('root:concrete:mid:top', $container->get('hop.passthrough'));
+    }
+
+    public function testDecorateFailsFastOnUnregisteredTargetDanglingAliasAndAliasCycles(): void
+    {
+        $missingBuilder = new ContainerBuilder();
+        $missingBuilder->decorate('does.not.exist', static fn(mixed $v): mixed => $v);
+
+        try {
+            $missingBuilder->build();
+            self::fail('Expected ContainerException for unregistered decorated service.');
+        } catch (ContainerException $e) {
+            self::assertStringContainsString('Cannot decorate unregistered service "does.not.exist"', $e->getMessage());
+        }
+
+        $danglingBuilder = new ContainerBuilder();
+        $danglingBuilder->alias('broken.alias', 'missing.target');
+        $danglingBuilder->decorate('broken.alias', static fn(mixed $v): mixed => $v);
+
+        try {
+            $danglingBuilder->build();
+            self::fail('Expected ContainerException for decorated dangling alias.');
+        } catch (ContainerException $e) {
+            self::assertStringContainsString('broken.alias', $e->getMessage());
+            self::assertStringContainsString('missing.target', $e->getMessage());
+        }
+
+        $cycleBuilder = new ContainerBuilder();
+        $cycleBuilder->alias('loop.entry', 'loop.a');
+        $cycleBuilder->alias('loop.a', 'loop.b');
+        $cycleBuilder->alias('loop.b', 'loop.a');
+        $cycleBuilder->decorate('loop.entry', static fn(mixed $v): mixed => $v);
+
+        try {
+            $cycleBuilder->build();
+            self::fail('Expected CircularDependencyException for decorated cyclic alias.');
+        } catch (CircularDependencyException $e) {
+            self::assertSame(['loop.a', 'loop.b', 'loop.a'], $e->cycle());
+        }
+    }
+
+    public function testDecoratorExceptionsAndSelfReferenceCyclesAreHandledCleanly(): void
+    {
+        $builder = new ContainerBuilder();
+        $builder->singleton('throws.runtime', static fn(): string => 'ok');
+        $builder->decorate('throws.runtime', static function (): never {
+            throw new RuntimeException('decorator boom');
+        });
+
+        $builder->singleton('throws.container', static fn(): string => 'ok');
+        $builder->decorate('throws.container', static function (): never {
+            throw NotFoundException::forService('dep.missing');
+        });
+
+        $builder->singleton('self.cycle', static fn(): string => 'ok');
+        $builder->decorate('self.cycle', static fn(string $inner, ContainerInterface $c): mixed => $c->get('self.cycle'));
+
+        $container = $builder->build();
+
+        try {
+            $container->get('throws.runtime');
+            self::fail('Expected ContainerException when decorator throws RuntimeException.');
+        } catch (ContainerException $e) {
+            self::assertStringContainsString('Failed to decorate service "throws.runtime"', $e->getMessage());
+            self::assertInstanceOf(RuntimeException::class, $e->getPrevious());
+            self::assertSame('decorator boom', $e->getPrevious()->getMessage());
+        }
+
+        try {
+            $container->get('throws.container');
+            self::fail('Expected NotFoundException to pass through undecorated.');
+        } catch (NotFoundException $e) {
+            self::assertStringContainsString('dep.missing', $e->getMessage());
+        }
+
+        try {
+            $container->get('self.cycle');
+            self::fail('Expected CircularDependencyException for self-referencing decorator.');
+        } catch (CircularDependencyException $e) {
+            self::assertSame(['self.cycle', 'self.cycle'], $e->cycle());
+        }
+    }
 }

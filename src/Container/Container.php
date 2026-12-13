@@ -155,6 +155,27 @@ final class Container implements TaggedContainerInterface
 
     private function instantiate(string $id, ServiceDefinition $definition): mixed
     {
+        $service = $this->instantiateBase($id, $definition);
+
+        foreach ($definition->decorators as $decorator) {
+            try {
+                $service = $decorator($service, $this);
+            } catch (ContainerExceptionInterface $e) {
+                throw $e;
+            } catch (Throwable $e) {
+                throw new ContainerException(
+                    sprintf('Failed to decorate service "%s": %s', $id, $e->getMessage()),
+                    0,
+                    $e,
+                );
+            }
+        }
+
+        return $service;
+    }
+
+    private function instantiateBase(string $id, ServiceDefinition $definition): mixed
+    {
         $factory = $definition->factory;
 
         if (is_string($factory)) {

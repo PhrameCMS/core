@@ -8,6 +8,8 @@ use PhrameCms\Core\Audit\NullAuditLogger;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Container\ContainerBuilder;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ContainerAlterModuleInterface;
+use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\LogContextStoreInterface;
@@ -59,15 +61,18 @@ final class Kernel
     }
 
     /**
-     * Boots the kernel idempotently using a two-phase lifecycle:
-     * 1. Registers core services (`Kernel`, `\Psr\Clock\ClockInterface`, `ListenerProviderInterface`
-     *    auto-discovering `phrame.event_subscriber`-tagged services, `EventDispatcherInterface`,
-     *    `SchemaValidatorInterface`, `IdempotencyStoreInterface`, `AuditLoggerInterface`,
-     *    `LogContextStoreInterface`, `LoggerChannelFactoryInterface`, `\Psr\Log\LoggerInterface`,
-     *    `OperationRegistry` auto-discovering `phrame.operation`-tagged services, and `OperationBus`)
-     *    and invokes `register()` on all modules in dependency order. `PolicyEnforcerInterface` is
-     *    intentionally left unbound so authorization fails closed unless a module registers one.
-     * 2. Builds the DI container and invokes `boot()` on all modules in dependency order.
+     * Boots the kernel idempotently using a multi-phase lifecycle:
+     * 1. Registers core services (`Kernel`, plus fallback defaults at
+     *    `ContainerBuilderInterface::PRIORITY_FALLBACK` for `\Psr\Clock\ClockInterface`,
+     *    `ListenerProviderInterface` auto-discovering `phrame.event_subscriber`-tagged services,
+     *    `EventDispatcherInterface`, `SchemaValidatorInterface`, `IdempotencyStoreInterface`,
+     *    `AuditLoggerInterface`, `LogContextStoreInterface`, `LoggerChannelFactoryInterface`,
+     *    `\Psr\Log\LoggerInterface`, `OperationRegistry` auto-discovering `phrame.operation`-tagged
+     *    services, and `OperationBus`) and invokes `register()` on all modules in dependency order.
+     *    `PolicyEnforcerInterface` is intentionally left unbound so authorization fails closed unless
+     *    a module registers one.
+     * 2. Invokes `alter()` on all modules implementing `ContainerAlterModuleInterface` in dependency order.
+     * 3. Builds the DI container and invokes `boot()` on all modules in dependency order.
      *
      * Calling `boot()` after the kernel is already booted is a safe no-op.
      *
@@ -87,9 +92,11 @@ final class Kernel
 
         try {
             $builder = new ContainerBuilder();
+            $fallbackPriority = ContainerBuilderInterface::PRIORITY_FALLBACK;
+
             $builder->singleton(self::class, fn(): self => $this);
-            $builder->singleton(SystemClock::class, SystemClock::class);
-            $builder->alias(ClockInterface::class, SystemClock::class);
+            $builder->singleton(SystemClock::class, SystemClock::class, priority: $fallbackPriority);
+            $builder->alias(ClockInterface::class, SystemClock::class, priority: $fallbackPriority);
 
             $builder->singleton(
                 ListenerProvider::class,
@@ -124,31 +131,33 @@ final class Kernel
 
                     return $provider;
                 },
+                priority: $fallbackPriority,
             );
-            $builder->alias(ListenerProviderInterface::class, ListenerProvider::class);
+            $builder->alias(ListenerProviderInterface::class, ListenerProvider::class, priority: $fallbackPriority);
 
             $builder->singleton(
                 EventDispatcher::class,
                 static fn(TaggedContainerInterface $container): EventDispatcher => new EventDispatcher(
                     $container->getTyped(ListenerProviderInterface::class, ListenerProviderInterface::class),
                 ),
+                priority: $fallbackPriority,
             );
-            $builder->alias(EventDispatcherInterface::class, EventDispatcher::class);
+            $builder->alias(EventDispatcherInterface::class, EventDispatcher::class, priority: $fallbackPriority);
 
-            $builder->singleton(JsonSchemaValidator::class, JsonSchemaValidator::class);
-            $builder->alias(SchemaValidatorInterface::class, JsonSchemaValidator::class);
+            $builder->singleton(JsonSchemaValidator::class, JsonSchemaValidator::class, priority: $fallbackPriority);
+            $builder->alias(SchemaValidatorInterface::class, JsonSchemaValidator::class, priority: $fallbackPriority);
 
-            $builder->singleton(InMemoryIdempotencyStore::class, InMemoryIdempotencyStore::class);
-            $builder->alias(IdempotencyStoreInterface::class, InMemoryIdempotencyStore::class);
+            $builder->singleton(InMemoryIdempotencyStore::class, InMemoryIdempotencyStore::class, priority: $fallbackPriority);
+            $builder->alias(IdempotencyStoreInterface::class, InMemoryIdempotencyStore::class, priority: $fallbackPriority);
 
-            $builder->singleton(NullAuditLogger::class, NullAuditLogger::class);
-            $builder->alias(AuditLoggerInterface::class, NullAuditLogger::class);
+            $builder->singleton(NullAuditLogger::class, NullAuditLogger::class, priority: $fallbackPriority);
+            $builder->alias(AuditLoggerInterface::class, NullAuditLogger::class, priority: $fallbackPriority);
 
-            $builder->singleton(AmbientLogContextStore::class, AmbientLogContextStore::class);
-            $builder->alias(LogContextStoreInterface::class, AmbientLogContextStore::class);
+            $builder->singleton(AmbientLogContextStore::class, AmbientLogContextStore::class, priority: $fallbackPriority);
+            $builder->alias(LogContextStoreInterface::class, AmbientLogContextStore::class, priority: $fallbackPriority);
 
-            $builder->singleton(NullLoggerChannelFactory::class, NullLoggerChannelFactory::class);
-            $builder->alias(LoggerChannelFactoryInterface::class, NullLoggerChannelFactory::class);
+            $builder->singleton(NullLoggerChannelFactory::class, NullLoggerChannelFactory::class, priority: $fallbackPriority);
+            $builder->alias(LoggerChannelFactoryInterface::class, NullLoggerChannelFactory::class, priority: $fallbackPriority);
 
             $builder->singleton(
                 LoggerInterface::class,
@@ -156,6 +165,7 @@ final class Kernel
                     LoggerChannelFactoryInterface::class,
                     LoggerChannelFactoryInterface::class,
                 )->channel(LoggerChannelFactoryInterface::DEFAULT_CHANNEL),
+                priority: $fallbackPriority,
             );
 
             $builder->singleton(
@@ -169,6 +179,7 @@ final class Kernel
 
                     return $registry;
                 },
+                priority: $fallbackPriority,
             );
 
             $builder->singleton(
@@ -183,10 +194,17 @@ final class Kernel
                     loggerFactory: $container->getTyped(LoggerChannelFactoryInterface::class, LoggerChannelFactoryInterface::class),
                     logContext: $container->getTyped(LogContextStoreInterface::class, LogContextStoreInterface::class),
                 ),
+                priority: $fallbackPriority,
             );
 
             foreach ($this->modules as $module) {
                 $module->register($builder);
+            }
+
+            foreach ($this->modules as $module) {
+                if ($module instanceof ContainerAlterModuleInterface) {
+                    $module->alter($builder);
+                }
             }
 
             $container = $builder->build();
