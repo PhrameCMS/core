@@ -8,6 +8,9 @@ use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
+use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
@@ -16,10 +19,13 @@ use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
 use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
 use Throwable;
 
 final readonly class OperationBus
 {
+    public const string LOG_CHANNEL = 'core';
+
     public function __construct(
         private OperationRegistry $registry,
         private PolicyEnforcerInterface $policyEnforcer,
@@ -27,6 +33,8 @@ final readonly class OperationBus
         private AuditLoggerInterface $auditLogger,
         private IdempotencyStoreInterface $idempotencyStore = new InMemoryIdempotencyStore(),
         private ClockInterface $clock = new SystemClock(),
+        private ?LoggerChannelFactoryInterface $loggerFactory = null,
+        private ?LogContextStoreInterface $logContext = null,
     ) {}
 
     /**
@@ -53,6 +61,32 @@ final readonly class OperationBus
         $operation = $this->registry->get($request->operation);
         $metadata = $operation->metadata();
 
+        $run = fn(): OperationResult => $this->executeResolved($operation, $metadata, $request);
+
+        if ($this->logContext === null) {
+            return $run();
+        }
+
+        return $this->logContext->with([
+            'correlation_id' => $context->correlationId,
+            'operation' => $metadata->name,
+            'actor_id' => $context->actor->id(),
+            'actor_type' => $context->actor->type()->value,
+        ], $run);
+    }
+
+    /**
+     * @throws AuthorizationException
+     * @throws ValidationException
+     * @throws Throwable
+     */
+    private function executeResolved(
+        OperationInterface $operation,
+        OperationMetadata $metadata,
+        OperationRequest $request,
+    ): OperationResult {
+        $context = $request->context;
+
         // 2. Enforce policy via PolicyEnforcerInterface (always runs before validation/execution)
         try {
             $this->policyEnforcer->assertAllowed(
@@ -78,12 +112,31 @@ final readonly class OperationBus
                 ],
             ));
 
+            if ($e instanceof AuthorizationException) {
+                $this->coreLogger()?->debug('Operation "{operation}" authorization rejected.', [
+                    'operation' => $metadata->name,
+                    'exception' => $e::class,
+                    'dry_run' => $context->dryRun,
+                ]);
+            } else {
+                $this->coreLogger()?->error('Operation "{operation}" policy enforcement failed with unhandled exception.', [
+                    'operation' => $metadata->name,
+                    'exception' => $e,
+                    'dry_run' => $context->dryRun,
+                ]);
+            }
+
             throw $e;
         }
 
         // 3. Reject dryRun: true if !$metadata->supportsDryRun
         if ($context->dryRun && !$metadata->supportsDryRun) {
             $message = sprintf('Operation "%s" does not support dry-run execution.', $metadata->name);
+
+            $this->coreLogger()?->debug('Operation "{operation}" rejected unsupported dry-run execution.', [
+                'operation' => $metadata->name,
+                'dry_run' => true,
+            ]);
 
             throw ValidationException::fromResult(
                 ValidationResult::invalid([
@@ -101,6 +154,12 @@ final readonly class OperationBus
         $validationResult = $this->schemaValidator->validate($request->input, $metadata->inputSchema);
 
         if (!$validationResult->isValid()) {
+            $this->coreLogger()?->debug('Operation "{operation}" input validation rejected.', [
+                'operation' => $metadata->name,
+                'dry_run' => $context->dryRun,
+                'error_count' => count($validationResult->errors),
+            ]);
+
             throw ValidationException::fromResult($validationResult);
         }
 
@@ -115,6 +174,11 @@ final readonly class OperationBus
             );
 
             if ($cached !== null) {
+                $this->coreLogger()?->debug('Operation "{operation}" replayed from idempotency store.', [
+                    'operation' => $metadata->name,
+                    'idempotency_key' => $idempotencyKey,
+                ]);
+
                 $this->auditLogger->record($this->createAuditRecord(
                     context: $context,
                     operation: $metadata->name,
@@ -146,6 +210,20 @@ final readonly class OperationBus
                 ],
             ));
 
+            if ($e instanceof AuthorizationException || $e instanceof ValidationException) {
+                $this->coreLogger()?->debug('Operation "{operation}" rejected during execution.', [
+                    'operation' => $metadata->name,
+                    'exception' => $e::class,
+                    'dry_run' => $context->dryRun,
+                ]);
+            } else {
+                $this->coreLogger()?->error('Operation "{operation}" failed with unhandled exception.', [
+                    'operation' => $metadata->name,
+                    'exception' => $e,
+                    'dry_run' => $context->dryRun,
+                ]);
+            }
+
             throw $e;
         }
 
@@ -175,6 +253,11 @@ final readonly class OperationBus
         ));
 
         return $result;
+    }
+
+    private function coreLogger(): ?LoggerInterface
+    {
+        return $this->loggerFactory?->channel(self::LOG_CHANNEL);
     }
 
     /**

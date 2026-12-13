@@ -10,6 +10,8 @@ use PhrameCms\Core\Container\ContainerBuilder;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
 use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
+use PhrameCms\Core\Contract\LogContextStoreInterface;
+use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\ModuleInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
@@ -21,6 +23,8 @@ use PhrameCms\Core\Event\ListenerProvider;
 use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\CoreException;
 use PhrameCms\Core\Exception\MissingDependencyException;
+use PhrameCms\Core\Logging\AmbientLogContextStore;
+use PhrameCms\Core\Logging\NullLoggerChannelFactory;
 use PhrameCms\Core\Module\ModuleResolver;
 use PhrameCms\Core\Operation\InMemoryIdempotencyStore;
 use PhrameCms\Core\Operation\OperationBus;
@@ -29,6 +33,7 @@ use PhrameCms\Core\Schema\JsonSchemaValidator;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\EventDispatcher\ListenerProviderInterface;
+use Psr\Log\LoggerInterface;
 
 final class Kernel
 {
@@ -58,6 +63,7 @@ final class Kernel
      * 1. Registers core services (`Kernel`, `\Psr\Clock\ClockInterface`, `ListenerProviderInterface`
      *    auto-discovering `phrame.event_subscriber`-tagged services, `EventDispatcherInterface`,
      *    `SchemaValidatorInterface`, `IdempotencyStoreInterface`, `AuditLoggerInterface`,
+     *    `LogContextStoreInterface`, `LoggerChannelFactoryInterface`, `\Psr\Log\LoggerInterface`,
      *    `OperationRegistry` auto-discovering `phrame.operation`-tagged services, and `OperationBus`)
      *    and invokes `register()` on all modules in dependency order. `PolicyEnforcerInterface` is
      *    intentionally left unbound so authorization fails closed unless a module registers one.
@@ -138,6 +144,20 @@ final class Kernel
             $builder->singleton(NullAuditLogger::class, NullAuditLogger::class);
             $builder->alias(AuditLoggerInterface::class, NullAuditLogger::class);
 
+            $builder->singleton(AmbientLogContextStore::class, AmbientLogContextStore::class);
+            $builder->alias(LogContextStoreInterface::class, AmbientLogContextStore::class);
+
+            $builder->singleton(NullLoggerChannelFactory::class, NullLoggerChannelFactory::class);
+            $builder->alias(LoggerChannelFactoryInterface::class, NullLoggerChannelFactory::class);
+
+            $builder->singleton(
+                LoggerInterface::class,
+                static fn(TaggedContainerInterface $container): LoggerInterface => $container->getTyped(
+                    LoggerChannelFactoryInterface::class,
+                    LoggerChannelFactoryInterface::class,
+                )->channel(LoggerChannelFactoryInterface::DEFAULT_CHANNEL),
+            );
+
             $builder->singleton(
                 OperationRegistry::class,
                 static function (TaggedContainerInterface $container): OperationRegistry {
@@ -160,6 +180,8 @@ final class Kernel
                     auditLogger: $container->getTyped(AuditLoggerInterface::class, AuditLoggerInterface::class),
                     idempotencyStore: $container->getTyped(IdempotencyStoreInterface::class, IdempotencyStoreInterface::class),
                     clock: $container->getTyped(ClockInterface::class, ClockInterface::class),
+                    loggerFactory: $container->getTyped(LoggerChannelFactoryInterface::class, LoggerChannelFactoryInterface::class),
+                    logContext: $container->getTyped(LogContextStoreInterface::class, LogContextStoreInterface::class),
                 ),
             );
 
