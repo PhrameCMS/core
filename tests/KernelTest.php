@@ -936,7 +936,16 @@ final class KernelTest extends TestCase
             }
         };
 
-        $failingOp = new readonly class implements OperationInterface {
+        $logContextStore = new AmbientLogContextStore();
+
+        $failingOp = new class ($logContextStore) implements OperationInterface {
+            /** @var array<string, string|int|float|bool>|null */
+            public ?array $capturedAmbientContext = null;
+
+            public function __construct(
+                private readonly LogContextStoreInterface $logContextStore,
+            ) {}
+
             public function metadata(): OperationMetadata
             {
                 return new OperationMetadata(
@@ -949,6 +958,8 @@ final class KernelTest extends TestCase
 
             public function execute(array $input, ExecutionContext $context): OperationResult
             {
+                $this->capturedAmbientContext = $this->logContextStore->all();
+
                 throw new RuntimeException('boom-from-kernel');
             }
         };
@@ -956,8 +967,9 @@ final class KernelTest extends TestCase
         $kernel = new Kernel([
             new RecordingModule(
                 name: 'custom-logging',
-                onRegister: static function (ContainerBuilderInterface $builder) use ($customFactory, $failingOp): void {
+                onRegister: static function (ContainerBuilderInterface $builder) use ($customFactory, $logContextStore, $failingOp): void {
                     $builder->singleton(LoggerChannelFactoryInterface::class, static fn(): LoggerChannelFactoryInterface => $customFactory);
+                    $builder->singleton(LogContextStoreInterface::class, static fn(): LogContextStoreInterface => $logContextStore);
                     $builder->singleton(AllowAllPolicyEnforcer::class, AllowAllPolicyEnforcer::class);
                     $builder->alias(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
                     $builder->singleton('op.demo.fail', static fn(): OperationInterface => $failingOp, [OperationRegistry::OPERATION_TAG]);
@@ -969,6 +981,7 @@ final class KernelTest extends TestCase
 
         self::assertSame($customFactory, $container->get(LoggerChannelFactoryInterface::class));
         self::assertSame($appLogger, $container->get(LoggerInterface::class));
+        self::assertSame($logContextStore, $container->get(LogContextStoreInterface::class));
 
         $bus = $container->get(OperationBus::class);
         self::assertInstanceOf(OperationBus::class, $bus);
@@ -1014,6 +1027,13 @@ final class KernelTest extends TestCase
         self::assertCount(1, $coreLogger->records);
         self::assertSame('error', $coreLogger->records[0]['level']);
         self::assertSame('demo.fail', $coreLogger->records[0]['context']['operation'] ?? null);
+        self::assertSame([
+            'correlation_id' => 'corr-kernel-log',
+            'operation' => 'demo.fail',
+            'actor_id' => 'user:1',
+            'actor_type' => 'human',
+        ], $failingOp->capturedAmbientContext);
+        self::assertSame([], $logContextStore->all());
     }
 
     /**
