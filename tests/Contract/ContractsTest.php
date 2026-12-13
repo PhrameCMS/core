@@ -6,6 +6,7 @@ namespace PhrameCms\Core\Tests\Contract;
 
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ContainerAlterModuleInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\DisplayableInterface;
 use PhrameCms\Core\Contract\EventSubscriberInterface;
@@ -28,6 +29,7 @@ final class ContractsTest extends TestCase
     {
         foreach ([
             ModuleInterface::class,
+            ContainerAlterModuleInterface::class,
             ContainerBuilderInterface::class,
             TaggedContainerInterface::class,
             ActorInterface::class,
@@ -70,5 +72,17 @@ final class ContractsTest extends TestCase
     {
         self::assertSame('app', LoggerChannelFactoryInterface::DEFAULT_CHANNEL);
         self::assertSame('/\A[a-z][a-z0-9_.-]{0,63}\z/', LoggerChannelFactoryInterface::CHANNEL_NAME_PATTERN);
+    }
+
+    public function testContainerAlterModuleExtendsModuleInterfaceAndPriorityConstants(): void
+    {
+        $reflection = new ReflectionClass(ContainerAlterModuleInterface::class);
+
+        self::assertTrue($reflection->isSubclassOf(ModuleInterface::class));
+        self::assertTrue($reflection->hasMethod('alter'));
+
+        self::assertSame(-1000, ContainerBuilderInterface::PRIORITY_FALLBACK);
+        self::assertSame(0, ContainerBuilderInterface::PRIORITY_DEFAULT);
+        self::assertSame(100, ContainerBuilderInterface::PRIORITY_OVERRIDE);
     }
 }

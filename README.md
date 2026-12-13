@@ -20,8 +20,8 @@ composer require phramecms/core
 
 ## Responsibilities
 
-- **PSR-11 Dependency Injection Container with Service Tags**: Supports singletons, factories, aliases, opt-in constructor `autowire()`, typed lookups (`getTyped()`, `taggedAs()`), and priority-ordered tagged services (`ContainerBuilderInterface`, `TaggedContainerInterface`) so modules can register field types, routes, operations, CLI commands, and event listeners without tight coupling.
-- **Topological Module Loader & Lifecycle**: Resolves `ModuleInterface` dependency graphs deterministically, rejects missing or circular dependencies, and runs clean two-phase booting (`register()` -> `boot()`) via `Kernel`.
+- **PSR-11 Dependency Injection Container with Service Tags & Overrides**: Supports singletons, factories, aliases, opt-in constructor `autowire()`, priority-aware service overrides (`PRIORITY_FALLBACK` / `PRIORITY_DEFAULT` / `PRIORITY_OVERRIDE`), chainable alias-safe `decorate()`, tag removal (`untag()`), builder inspection (`has()`), typed lookups (`getTyped()`, `taggedAs()`), and priority-ordered tagged services (`ContainerBuilderInterface`, `TaggedContainerInterface`) so modules can register, override, or wrap services without tight coupling.
+- **Topological Module Loader & Lifecycle**: Resolves `ModuleInterface` dependency graphs deterministically, rejects missing or circular dependencies, and runs clean booting (`register()` -> optional `ContainerAlterModuleInterface::alter()` -> `boot()`) via `Kernel`.
 - **PSR-14 Event & Alter Bus**: Priority-ordered typed events (`EventDispatcher`, `ListenerProvider`, `AlterEvent`, `EventSubscriberInterface`, `EventSubscription`) enabling Drupal-style alterability without global procedural hooks.
 - **AI-First Operation Pipeline & Contracts**:
   - `OperationInterface` with self-describing JSON Schema (`OperationMetadata`) for inputs/outputs, `requiredPermissions`, `mutatesState`, `supportsDryRun`, `discoveryPermissionPatterns`, and `supportsProposals`.

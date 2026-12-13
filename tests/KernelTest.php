@@ -6,11 +6,13 @@ namespace PhrameCms\Core\Tests;
 
 use DateTimeImmutable;
 use Closure;
+use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Audit\InMemoryAuditLogger;
 use PhrameCms\Core\Audit\NullAuditLogger;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ContainerAlterModuleInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\EventSubscriberInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
@@ -1034,6 +1036,284 @@ final class KernelTest extends TestCase
             'actor_type' => 'human',
         ], $failingOp->capturedAmbientContext);
         self::assertSame([], $logContextStore->all());
+    }
+
+    public function testPriorityOverrideWinsOverLaterDefaultModuleRegardlessOfLoadOrder(): void
+    {
+        $customAuditLogger = new InMemoryAuditLogger();
+        $defaultAuditLogger = new InMemoryAuditLogger();
+
+        // Custom module runs FIRST (index 0), before the "user-like" module (index 1)
+        $customModule = new RecordingModule(
+            name: 'custom.audit',
+            onRegister: static function (ContainerBuilderInterface $builder) use ($customAuditLogger): void {
+                $builder->singleton('custom.audit_logger', static fn(): InMemoryAuditLogger => $customAuditLogger);
+                $builder->alias(
+                    AuditLoggerInterface::class,
+                    'custom.audit_logger',
+                    priority: ContainerBuilderInterface::PRIORITY_OVERRIDE,
+                );
+            },
+        );
+
+        $userLikeModule = new RecordingModule(
+            name: 'user.like',
+            onRegister: static function (ContainerBuilderInterface $builder) use ($defaultAuditLogger): void {
+                $builder->singleton('user.audit_logger', static fn(): InMemoryAuditLogger => $defaultAuditLogger);
+                $builder->alias(AuditLoggerInterface::class, 'user.audit_logger');
+            },
+        );
+
+        $kernel = new Kernel([$customModule, $userLikeModule]);
+        $kernel->boot();
+
+        self::assertSame($customAuditLogger, $kernel->container()->get(AuditLoggerInterface::class));
+    }
+
+    public function testCoreFallbacksRespectFallbackPriorityBoundary(): void
+    {
+        $lowPriorityAudit = new InMemoryAuditLogger();
+        $belowFallbackAudit = new InMemoryAuditLogger();
+
+        $module = new RecordingModule(
+            name: 'fallback.override',
+            onRegister: static function (ContainerBuilderInterface $builder) use ($lowPriorityAudit, $belowFallbackAudit): void {
+                $builder->singleton('below.audit', static fn(): InMemoryAuditLogger => $belowFallbackAudit);
+                $builder->alias(
+                    AuditLoggerInterface::class,
+                    'below.audit',
+                    priority: ContainerBuilderInterface::PRIORITY_FALLBACK - 1,
+                );
+
+                // Strictly below PRIORITY_FALLBACK must not replace Kernel's fallback;
+                // above PRIORITY_FALLBACK replaces it cleanly.
+                $builder->singleton('low.audit', static fn(): InMemoryAuditLogger => $lowPriorityAudit);
+                $builder->alias(
+                    AuditLoggerInterface::class,
+                    'low.audit',
+                    priority: ContainerBuilderInterface::PRIORITY_FALLBACK + 1,
+                );
+            },
+        );
+
+        $belowOnlyKernel = new Kernel([
+            new RecordingModule(
+                name: 'below.only',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($belowFallbackAudit): void {
+                    $builder->singleton('below.audit', static fn(): InMemoryAuditLogger => $belowFallbackAudit);
+                    $builder->alias(
+                        AuditLoggerInterface::class,
+                        'below.audit',
+                        priority: ContainerBuilderInterface::PRIORITY_FALLBACK - 1,
+                    );
+                },
+            ),
+        ]);
+        $belowOnlyKernel->boot();
+        self::assertInstanceOf(NullAuditLogger::class, $belowOnlyKernel->container()->get(AuditLoggerInterface::class));
+
+        $kernel = new Kernel([$module]);
+        $kernel->boot();
+
+        self::assertSame($lowPriorityAudit, $kernel->container()->get(AuditLoggerInterface::class));
+    }
+
+    public function testDecoratingAuditLoggerBeforeUserModulePreservesSiblingRepositoryAlias(): void
+    {
+        $dbAudit = new class implements AuditLoggerInterface {
+            /** @var list<string> */
+            public array $recorded = [];
+
+            public function record(AuditRecord $record): void
+            {
+                $this->recorded[] = $record->id;
+            }
+        };
+
+        /** @var list<string> $forwarded */
+        $forwarded = [];
+        $onForward = static function (string $id) use (&$forwarded): void {
+            $forwarded[] = $id;
+        };
+
+        // Custom decorator module runs BEFORE the user-like module that aliases both interfaces
+        $siemModule = new RecordingModule(
+            name: 'custom.siem',
+            onRegister: static function (ContainerBuilderInterface $builder) use ($onForward): void {
+                $builder->decorate(
+                    AuditLoggerInterface::class,
+                    static function (AuditLoggerInterface $inner) use ($onForward): AuditLoggerInterface {
+                        return new readonly class ($inner, $onForward) implements AuditLoggerInterface {
+                            /**
+                             * @param Closure(string): void $onForward
+                             */
+                            public function __construct(
+                                private AuditLoggerInterface $inner,
+                                private Closure $onForward,
+                            ) {}
+
+                            public function record(AuditRecord $record): void
+                            {
+                                ($this->onForward)($record->id);
+                                $this->inner->record($record);
+                            }
+                        };
+                    },
+                );
+            },
+        );
+
+        $userLikeModule = new RecordingModule(
+            name: 'user.like',
+            onRegister: static function (ContainerBuilderInterface $builder) use ($dbAudit): void {
+                $builder->singleton('db.audit', static fn(): AuditLoggerInterface => $dbAudit);
+                $builder->alias('audit.repository', 'db.audit');
+                $builder->alias(AuditLoggerInterface::class, 'db.audit');
+            },
+        );
+
+        $kernel = new Kernel([$siemModule, $userLikeModule]);
+        $kernel->boot();
+
+        $container = $kernel->container();
+        $auditLogger = $container->getTyped(AuditLoggerInterface::class, AuditLoggerInterface::class);
+        $auditRepo = $container->get('audit.repository');
+
+        self::assertSame($dbAudit, $auditRepo);
+        self::assertNotSame($dbAudit, $auditLogger);
+
+        $auditLogger->record(new AuditRecord(
+            id: 'aud-1',
+            occurredAt: new DateTimeImmutable('2026-12-13T20:00:00+00:00'),
+            actorId: 'agent:1',
+            actorType: ActorType::Agent,
+            onBehalfOf: null,
+            sessionId: null,
+            operation: 'entity.create',
+            target: 'article:1',
+            dryRun: false,
+            success: true,
+            beforeHash: null,
+            afterHash: 'abc',
+            correlationId: 'corr-1',
+        ));
+
+        self::assertSame(['aud-1'], $forwarded);
+        self::assertSame(['aud-1'], $dbAudit->recorded);
+    }
+
+    public function testContainerAlterModuleRunsAfterRegisterAndBeforeBootWithHasAndUntag(): void
+    {
+        $recorder = new class {
+            /** @var list<string> */
+            public array $events = [];
+
+            public function add(string $event): void
+            {
+                $this->events[] = $event;
+            }
+        };
+
+        $alterModuleA = new class ($recorder) implements ContainerAlterModuleInterface {
+            public function __construct(private readonly object $recorder) {}
+
+            public function name(): string
+            {
+                return 'mod.a';
+            }
+
+            public function dependencies(): array
+            {
+                return [];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                if (method_exists($this->recorder, 'add')) {
+                    $this->recorder->add('register:a');
+                }
+                $builder->singleton('svc.a', static fn(): string => 'a', ['demo.tag']);
+            }
+
+            public function alter(ContainerBuilderInterface $builder): void
+            {
+                if (method_exists($this->recorder, 'add')) {
+                    $this->recorder->add('alter:a');
+                }
+                // mod.b has already run register() even though mod.b depends on mod.a
+                if ($builder->has('svc.b')) {
+                    $builder->decorate('svc.b', static fn(string $v): string => $v . ':altered-by-a');
+                }
+                if (!$builder->has('optional.missing')) {
+                    $builder->singleton('fallback.only', static fn(): string => 'created-in-alter');
+                }
+            }
+
+            public function boot(ContainerInterface $container): void
+            {
+                if (method_exists($this->recorder, 'add')) {
+                    $this->recorder->add('boot:a');
+                }
+            }
+        };
+
+        $alterModuleB = new class ($recorder) implements ContainerAlterModuleInterface {
+            public function __construct(private readonly object $recorder) {}
+
+            public function name(): string
+            {
+                return 'mod.b';
+            }
+
+            public function dependencies(): array
+            {
+                return ['mod.a'];
+            }
+
+            public function register(ContainerBuilderInterface $builder): void
+            {
+                if (method_exists($this->recorder, 'add')) {
+                    $this->recorder->add('register:b');
+                }
+                $builder->singleton('svc.b', static fn(): string => 'b', ['demo.tag']);
+            }
+
+            public function alter(ContainerBuilderInterface $builder): void
+            {
+                if (method_exists($this->recorder, 'add')) {
+                    $this->recorder->add('alter:b');
+                }
+                $builder->untag('svc.a', 'demo.tag');
+            }
+
+            public function boot(ContainerInterface $container): void
+            {
+                if (method_exists($this->recorder, 'add')) {
+                    $this->recorder->add('boot:b');
+                }
+            }
+        };
+
+        // Pass in reverse dependency order to verify topological order across all three phases
+        $kernel = new Kernel([$alterModuleB, $alterModuleA]);
+        $kernel->boot();
+
+        self::assertSame(
+            [
+                'register:a',
+                'register:b',
+                'alter:a',
+                'alter:b',
+                'boot:a',
+                'boot:b',
+            ],
+            $recorder->events,
+        );
+
+        $container = $kernel->container();
+        self::assertSame('b:altered-by-a', $container->get('svc.b'));
+        self::assertSame('created-in-alter', $container->get('fallback.only'));
+        self::assertSame(['b:altered-by-a'], $container->tagged('demo.tag'));
     }
 
     /**
