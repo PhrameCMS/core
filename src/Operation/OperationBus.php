@@ -8,6 +8,7 @@ use JsonException;
 use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\LogContextStoreInterface;
 use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
@@ -231,12 +232,22 @@ final readonly class OperationBus
                 ],
             ));
 
-            if ($e instanceof AuthorizationException || $e instanceof ValidationException) {
-                $this->coreLogger()?->debug('Operation "{operation}" rejected during execution.', [
+            if (
+                $e instanceof AuthorizationException
+                || $e instanceof ValidationException
+                || $e instanceof ClientErrorExceptionInterface
+            ) {
+                $logContext = [
                     'operation' => $metadata->name,
                     'exception' => $e::class,
                     'dry_run' => $context->dryRun,
-                ]);
+                ];
+
+                if ($e instanceof ClientErrorExceptionInterface) {
+                    $logContext['error_category'] = $e->errorCategory()->value;
+                }
+
+                $this->coreLogger()?->debug('Operation "{operation}" rejected during execution.', $logContext);
             } else {
                 $this->coreLogger()?->error('Operation "{operation}" failed with unhandled exception.', [
                     'operation' => $metadata->name,

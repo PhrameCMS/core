@@ -8,6 +8,7 @@ use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use PhrameCms\Core\Exception\IdempotencyConflictException;
 use PhrameCms\Core\Exception\MissingDependencyException;
 use PhrameCms\Core\Exception\NotFoundException;
@@ -134,5 +135,14 @@ final class ExceptionsTest extends TestCase
         self::assertSame($previous, $conflict->getPrevious());
         self::assertCount(1, $conflict->errors());
         self::assertSame('idempotencyKey', $conflict->errors()[0]->keyword);
+    }
+
+    public function testDomainErrorCategoryBackedValues(): void
+    {
+        self::assertSame('not_found', DomainErrorCategory::NotFound->value);
+        self::assertSame('conflict', DomainErrorCategory::Conflict->value);
+        self::assertSame('invalid_input', DomainErrorCategory::InvalidInput->value);
+        self::assertSame('invalid_state', DomainErrorCategory::InvalidState->value);
+        self::assertCount(4, DomainErrorCategory::cases());
     }
 }

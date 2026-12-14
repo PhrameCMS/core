@@ -11,12 +11,14 @@ use PhrameCms\Core\Audit\InMemoryAuditLogger;
 use PhrameCms\Core\Audit\NullAuditLogger;
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
 use PhrameCms\Core\Contract\IdempotencyStoreInterface;
 use PhrameCms\Core\Contract\LoggerChannelFactoryInterface;
 use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\DomainErrorCategory;
 use PhrameCms\Core\Exception\IdempotencyConflictException;
 use PhrameCms\Core\Exception\OperationNotFoundException;
 use PhrameCms\Core\Exception\ValidationException;
@@ -1630,6 +1632,156 @@ final class OperationBusTest extends TestCase
             $noLoggerCrashingPolicyBus->execute(new OperationRequest('op.runtime_error', [], new ExecutionContext($actor, 'c-nolog-3')));
             self::fail('Expected RuntimeException.');
         } catch (RuntimeException) {
+        }
+    }
+
+    public function testClientErrorExceptionsLogAtDebugWithCategoryWhileUnexpectedExceptionsLogAtError(): void
+    {
+        $recordingLogger = new class extends AbstractLogger {
+            /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
+            public array $records = [];
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->records[] = [
+                    'level' => $level,
+                    'message' => (string) $message,
+                    'context' => $context,
+                ];
+            }
+        };
+
+        $loggerFactory = new readonly class ($recordingLogger) implements LoggerChannelFactoryInterface {
+            public function __construct(private LoggerInterface $logger) {}
+
+            public function channel(string $channel): LoggerInterface
+            {
+                return $this->logger;
+            }
+        };
+
+        $auditLogger = new InMemoryAuditLogger();
+        $operations = [];
+
+        foreach (DomainErrorCategory::cases() as $category) {
+            $operations[] = $this->createOperation(
+                metadata: new OperationMetadata(
+                    name: 'domain.' . $category->value,
+                    description: 'Throws client error for ' . $category->value,
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                    supportsDryRun: true,
+                ),
+                handler: static function () use ($category): OperationResult {
+                    throw new class ($category) extends RuntimeException implements ClientErrorExceptionInterface {
+                        public function __construct(private readonly DomainErrorCategory $category)
+                        {
+                            parent::__construct('Domain client rejection: ' . $category->value);
+                        }
+
+                        public function errorCategory(): DomainErrorCategory
+                        {
+                            return $this->category;
+                        }
+                    };
+                },
+            );
+        }
+
+        $operations[] = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'infra.crash',
+                description: 'Throws unexpected RuntimeException',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+            ),
+            handler: static function (): OperationResult {
+                throw new RuntimeException('unexpected infrastructure failure');
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry($operations),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            loggerFactory: $loggerFactory,
+        );
+
+        $actor = $this->createActor('anonymous', ActorType::Human);
+
+        foreach (DomainErrorCategory::cases() as $index => $category) {
+            try {
+                $bus->execute(new OperationRequest(
+                    operation: 'domain.' . $category->value,
+                    input: [],
+                    context: new ExecutionContext($actor, 'corr-' . $category->value, dryRun: $index === 0),
+                ));
+                self::fail('Expected ClientErrorExceptionInterface for ' . $category->value);
+            } catch (ClientErrorExceptionInterface $e) {
+                self::assertSame($category, $e->errorCategory());
+                self::assertSame('Domain client rejection: ' . $category->value, $e->getMessage());
+            }
+        }
+
+        // Verify none of the 4 client errors logged at ERROR; all 4 logged at DEBUG with error_category.
+        self::assertCount(4, $recordingLogger->records);
+
+        foreach (DomainErrorCategory::cases() as $index => $category) {
+            $log = $recordingLogger->records[$index];
+            self::assertSame(LogLevel::DEBUG, $log['level']);
+            self::assertSame('Operation "{operation}" rejected during execution.', $log['message']);
+            self::assertSame('domain.' . $category->value, $log['context']['operation']);
+            self::assertIsString($log['context']['exception']);
+            self::assertSame($index === 0, $log['context']['dry_run']);
+            self::assertSame($category->value, $log['context']['error_category']);
+        }
+
+        // Verify AuditRecord failure logging still ran for every rejected client error.
+        self::assertCount(4, $auditLogger->all());
+
+        foreach (DomainErrorCategory::cases() as $index => $category) {
+            $audit = $auditLogger->all()[$index];
+            self::assertFalse($audit->success);
+            self::assertSame('domain.' . $category->value, $audit->operation);
+            self::assertSame('execution', $audit->metadata['stage'] ?? null);
+            self::assertSame('Domain client rejection: ' . $category->value, $audit->metadata['error'] ?? null);
+        }
+
+        // Verify uncategorized RuntimeException still logs at ERROR with the Throwable instance.
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'infra.crash',
+                input: [],
+                context: new ExecutionContext($actor, 'corr-crash'),
+            ));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException $e) {
+            self::assertSame('unexpected infrastructure failure', $e->getMessage());
+        }
+
+        self::assertCount(5, $recordingLogger->records);
+        $errorLog = $recordingLogger->records[4];
+        self::assertSame(LogLevel::ERROR, $errorLog['level']);
+        self::assertSame('Operation "{operation}" failed with unhandled exception.', $errorLog['message']);
+        self::assertSame(['operation', 'exception', 'dry_run'], array_keys($errorLog['context']));
+        self::assertSame('infra.crash', $errorLog['context']['operation']);
+        self::assertInstanceOf(RuntimeException::class, $errorLog['context']['exception']);
+        self::assertFalse($errorLog['context']['dry_run']);
+
+        // Verify null loggerFactory handles ClientErrorExceptionInterface safely without NPE.
+        $noLoggerBus = new OperationBus(
+            registry: new OperationRegistry([$operations[0]]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new InMemoryAuditLogger(),
+        );
+
+        try {
+            $noLoggerBus->execute(new OperationRequest('domain.not_found', [], new ExecutionContext($actor, 'corr-nolog')));
+            self::fail('Expected ClientErrorExceptionInterface.');
+        } catch (ClientErrorExceptionInterface $e) {
+            self::assertSame(DomainErrorCategory::NotFound, $e->errorCategory());
         }
     }
 
