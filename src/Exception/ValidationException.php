@@ -59,7 +59,7 @@ class ValidationException extends CoreException
      * @return array{
      *     message: string,
      *     errors: list<array{path: string, message: string, keyword?: string}>,
-     *     errorsByPath: array<string, list<string>>,
+     *     errors_by_path: array<string, list<string>>,
      * }
      */
     public function toArray(): array
@@ -67,7 +67,7 @@ class ValidationException extends CoreException
         return [
             'message' => $this->getMessage(),
             'errors' => $this->result->toArray()['errors'],
-            'errorsByPath' => $this->result->errorsByPath(),
+            'errors_by_path' => $this->result->errorsByPath(),
         ];
     }
 }

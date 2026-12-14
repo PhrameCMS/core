@@ -134,8 +134,9 @@ final class OperationBusTest extends TestCase
         self::assertSame('corr-123', $record->correlationId);
         self::assertSame([
             'replayed' => false,
-            'idempotencyKey' => 'idem-001',
+            'idempotency_key' => 'idem-001',
         ], $record->metadata);
+        self::assertArrayNotHasKey('idempotencyKey', $record->metadata);
     }
 
     public function testPipelineExecutesAllStepsInDeterministicOrder(): void
@@ -746,10 +747,11 @@ final class OperationBusTest extends TestCase
 
         $records = $auditLogger->all();
         self::assertCount(4, $records);
-        self::assertFalse($records[0]->metadata['replayed']);
-        self::assertTrue($records[1]->metadata['replayed']);
-        self::assertFalse($records[2]->metadata['replayed']);
-        self::assertFalse($records[3]->metadata['replayed']);
+        self::assertSame(['replayed' => false, 'idempotency_key' => 'retry-key'], $records[0]->metadata);
+        self::assertSame(['replayed' => true, 'idempotency_key' => 'retry-key'], $records[1]->metadata);
+        self::assertArrayNotHasKey('idempotencyKey', $records[1]->metadata);
+        self::assertSame(['replayed' => false, 'idempotency_key' => 'retry-key'], $records[2]->metadata);
+        self::assertSame(['replayed' => false, 'idempotency_key' => 'retry-key'], $records[3]->metadata);
     }
 
     public function testHandlerExceptionRecordsFailedAuditEntryBeforeRethrowingAndDoesNotCacheIdempotency(): void

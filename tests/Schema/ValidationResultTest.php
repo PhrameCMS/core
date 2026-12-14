@@ -123,11 +123,12 @@ final class ValidationResultTest extends TestCase
                     'keyword' => 'additionalProperties',
                 ],
             ],
-            'errorsByPath' => [
+            'errors_by_path' => [
                 '/fields/title' => ['Must be a string.'],
                 '' => ['Additional properties are not allowed.'],
             ],
         ], $exception->toArray());
+        self::assertArrayNotHasKey('errorsByPath', $exception->toArray());
     }
 
     public function testValidationExceptionCustomMessageAndValidFallback(): void
@@ -152,8 +153,9 @@ final class ValidationResultTest extends TestCase
         self::assertSame([
             'message' => 'Operation does not support dry-run.',
             'errors' => [],
-            'errorsByPath' => [],
+            'errors_by_path' => [],
         ], $direct->toArray());
+        self::assertArrayNotHasKey('errorsByPath', $direct->toArray());
     }
 
     public function testSchemaDtosAreFinalReadonly(): void

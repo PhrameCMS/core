@@ -186,7 +186,7 @@ final readonly class OperationBus
                     result: $cached,
                     metadata: [
                         'replayed' => true,
-                        'idempotencyKey' => $idempotencyKey,
+                        'idempotency_key' => $idempotencyKey,
                     ],
                 ));
 
@@ -241,7 +241,7 @@ final readonly class OperationBus
         $auditMetadata = ['replayed' => false];
 
         if ($context->idempotencyKey !== null) {
-            $auditMetadata['idempotencyKey'] = $context->idempotencyKey;
+            $auditMetadata['idempotency_key'] = $context->idempotencyKey;
         }
 
         $this->auditLogger->record($this->createAuditRecord(
