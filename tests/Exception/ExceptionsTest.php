@@ -8,6 +8,7 @@ use PhrameCms\Core\Exception\AuthorizationException;
 use PhrameCms\Core\Exception\CircularDependencyException;
 use PhrameCms\Core\Exception\ContainerException;
 use PhrameCms\Core\Exception\CoreException;
+use PhrameCms\Core\Exception\IdempotencyConflictException;
 use PhrameCms\Core\Exception\MissingDependencyException;
 use PhrameCms\Core\Exception\NotFoundException;
 use PhrameCms\Core\Exception\OperationNotFoundException;
@@ -52,6 +53,14 @@ final class ExceptionsTest extends TestCase
 
         $validation = new ValidationException('invalid');
         self::assertInstanceOf(CoreException::class, $validation);
+
+        $idempotencyConflict = new IdempotencyConflictException();
+        self::assertInstanceOf(ValidationException::class, $idempotencyConflict);
+        self::assertInstanceOf(CoreException::class, $idempotencyConflict);
+        self::assertNull($idempotencyConflict->operation());
+        self::assertNull($idempotencyConflict->idempotencyKey());
+        self::assertCount(1, $idempotencyConflict->errors());
+        self::assertSame('idempotencyKey', $idempotencyConflict->errors()[0]->keyword);
 
         $opNotFound = new OperationNotFoundException('missing op');
         self::assertInstanceOf(CoreException::class, $opNotFound);
@@ -113,5 +122,17 @@ final class ExceptionsTest extends TestCase
         self::assertSame('entity.purge', $opNotFound->operation());
         self::assertSame(404, $opNotFound->getCode());
         self::assertSame($previous, $opNotFound->getPrevious());
+
+        $conflict = IdempotencyConflictException::forKey('entity.create', 'idem-42', 409, $previous);
+        self::assertSame(
+            'Idempotency key "idem-42" was already used for operation "entity.create" with a different input payload.',
+            $conflict->getMessage(),
+        );
+        self::assertSame('entity.create', $conflict->operation());
+        self::assertSame('idem-42', $conflict->idempotencyKey());
+        self::assertSame(409, $conflict->getCode());
+        self::assertSame($previous, $conflict->getPrevious());
+        self::assertCount(1, $conflict->errors());
+        self::assertSame('idempotencyKey', $conflict->errors()[0]->keyword);
     }
 }

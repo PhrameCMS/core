@@ -14,6 +14,9 @@ final readonly class OperationMetadata
      * @param bool $supportsProposals Whether the operation may be staged as a persisted change proposal.
      *                                Set to false for operations carrying plaintext secrets or credentials
      *                                that must not be persisted or exposed via proposal surfaces.
+     * @param bool $supportsIdempotencyReplay Whether live results may be cached and replayed via
+     *                                        IdempotencyStoreInterface. Set to false for operations returning
+     *                                        one-time plaintext secrets or credentials that must not be persisted.
      */
     public function __construct(
         public string $name,
@@ -25,5 +28,6 @@ final readonly class OperationMetadata
         public bool $supportsDryRun = false,
         public array $discoveryPermissionPatterns = [],
         public bool $supportsProposals = true,
+        public bool $supportsIdempotencyReplay = true,
     ) {}
 }

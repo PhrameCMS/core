@@ -25,6 +25,7 @@ final class OperationMetadataTest extends TestCase
         self::assertFalse($metadata->mutatesState);
         self::assertFalse($metadata->supportsDryRun);
         self::assertTrue($metadata->supportsProposals);
+        self::assertTrue($metadata->supportsIdempotencyReplay);
     }
 
     public function testBackwardCompatiblePositionalConstructionDefaultsDiscoveryPatternsAndSupportsProposals(): void
@@ -44,6 +45,7 @@ final class OperationMetadataTest extends TestCase
         self::assertTrue($sevenArgMetadata->supportsDryRun);
         self::assertSame([], $sevenArgMetadata->discoveryPermissionPatterns);
         self::assertTrue($sevenArgMetadata->supportsProposals);
+        self::assertTrue($sevenArgMetadata->supportsIdempotencyReplay);
 
         $eightArgMetadata = new OperationMetadata(
             'config.set',
@@ -58,6 +60,7 @@ final class OperationMetadataTest extends TestCase
 
         self::assertSame(['config.write'], $eightArgMetadata->discoveryPermissionPatterns);
         self::assertTrue($eightArgMetadata->supportsProposals);
+        self::assertTrue($eightArgMetadata->supportsIdempotencyReplay);
 
         $nineArgMetadata = new OperationMetadata(
             'user.set_password',
@@ -72,6 +75,43 @@ final class OperationMetadataTest extends TestCase
         );
 
         self::assertFalse($nineArgMetadata->supportsProposals);
+        self::assertTrue($nineArgMetadata->supportsIdempotencyReplay);
+
+        $tenArgMetadata = new OperationMetadata(
+            'agent_token.create',
+            'Create agent token',
+            ['type' => 'object'],
+            ['type' => 'object'],
+            ['agent_token.manage'],
+            true,
+            false,
+            [],
+            false,
+            false,
+        );
+
+        self::assertFalse($tenArgMetadata->supportsProposals);
+        self::assertFalse($tenArgMetadata->supportsIdempotencyReplay);
+    }
+
+    public function testSupportsIdempotencyReplayCanBeOptedOutAndIsReadonly(): void
+    {
+        $metadata = new OperationMetadata(
+            name: 'agent_token.create',
+            description: 'Create one-time agent token',
+            inputSchema: ['type' => 'object'],
+            outputSchema: ['type' => 'object'],
+            requiredPermissions: ['agent_token.manage'],
+            mutatesState: true,
+            supportsProposals: false,
+            supportsIdempotencyReplay: false,
+        );
+
+        self::assertFalse($metadata->supportsIdempotencyReplay);
+
+        $property = new ReflectionProperty(OperationMetadata::class, 'supportsIdempotencyReplay');
+        self::assertTrue($property->isReadOnly());
+        self::assertTrue($property->isPublic());
     }
 
     public function testSupportsProposalsCanBeOptedOutAndIsReadonly(): void
