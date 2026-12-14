@@ -38,6 +38,7 @@ final readonly class OperationBus
         private ClockInterface $clock = new SystemClock(),
         private ?LoggerChannelFactoryInterface $loggerFactory = null,
         private ?LogContextStoreInterface $logContext = null,
+        private bool $auditReadOperations = false,
     ) {}
 
     /**
@@ -197,16 +198,18 @@ final readonly class OperationBus
                     'idempotency_key' => $idempotencyKey,
                 ]);
 
-                $this->auditLogger->record($this->createAuditRecord(
-                    context: $context,
-                    operation: $metadata->name,
-                    success: true,
-                    result: $cached,
-                    metadata: [
-                        'replayed' => true,
-                        'idempotency_key' => $idempotencyKey,
-                    ],
-                ));
+                if ($this->shouldAuditSuccess($metadata)) {
+                    $this->auditLogger->record($this->createAuditRecord(
+                        context: $context,
+                        operation: $metadata->name,
+                        success: true,
+                        result: $cached,
+                        metadata: [
+                            'replayed' => true,
+                            'idempotency_key' => $idempotencyKey,
+                        ],
+                    ));
+                }
 
                 return $cached;
             }
@@ -256,22 +259,29 @@ final readonly class OperationBus
             );
         }
 
-        // 8. Emit AuditRecord via AuditLoggerInterface
-        $auditMetadata = ['replayed' => false];
+        // 8. Emit AuditRecord via AuditLoggerInterface (skipped for successful read-only ops unless opted in)
+        if ($this->shouldAuditSuccess($metadata)) {
+            $auditMetadata = ['replayed' => false];
 
-        if ($context->idempotencyKey !== null) {
-            $auditMetadata['idempotency_key'] = $context->idempotencyKey;
+            if ($context->idempotencyKey !== null) {
+                $auditMetadata['idempotency_key'] = $context->idempotencyKey;
+            }
+
+            $this->auditLogger->record($this->createAuditRecord(
+                context: $context,
+                operation: $metadata->name,
+                success: true,
+                result: $result,
+                metadata: $auditMetadata,
+            ));
         }
 
-        $this->auditLogger->record($this->createAuditRecord(
-            context: $context,
-            operation: $metadata->name,
-            success: true,
-            result: $result,
-            metadata: $auditMetadata,
-        ));
-
         return $result;
+    }
+
+    private function shouldAuditSuccess(OperationMetadata $metadata): bool
+    {
+        return $metadata->mutatesState || $this->auditReadOperations;
     }
 
     private function coreLogger(): ?LoggerInterface

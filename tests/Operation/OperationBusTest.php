@@ -156,6 +156,7 @@ final class OperationBusTest extends TestCase
                 inputSchema: ['type' => 'object'],
                 outputSchema: ['type' => 'object'],
                 requiredPermissions: ['trace.run'],
+                mutatesState: true,
                 supportsDryRun: true,
             ),
             handler: static function (array $input, ExecutionContext $context) use ($recordStep): OperationResult {
@@ -773,6 +774,7 @@ final class OperationBusTest extends TestCase
                 description: 'Fails on first attempt',
                 inputSchema: ['type' => 'object'],
                 outputSchema: ['type' => 'object'],
+                mutatesState: true,
             ),
             handler: static function () use (&$attempts): OperationResult {
                 ++$attempts;
@@ -869,7 +871,7 @@ final class OperationBusTest extends TestCase
         $bus = new OperationBus(
             registry: new OperationRegistry([
                 $this->createOperation(
-                    new OperationMetadata('ping', 'Ping', ['type' => 'object'], ['type' => 'object']),
+                    new OperationMetadata('ping', 'Ping', ['type' => 'object'], ['type' => 'object'], mutatesState: true),
                     static fn(): OperationResult => new OperationResult(data: ['pong' => true]),
                 ),
             ]),
@@ -883,6 +885,245 @@ final class OperationBusTest extends TestCase
         $auditLogger->clear();
         self::assertSame([], $auditLogger->all());
         self::assertNull($auditLogger->last());
+    }
+
+    public function testReadOnlyOperationsSkipAuditOnSuccessByDefaultButStillAuditDenialsAndFailures(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $readExecutions = 0;
+
+        $readOp = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.get',
+                description: 'Read an entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                requiredPermissions: ['entity.read'],
+                mutatesState: false,
+            ),
+            handler: static function () use (&$readExecutions): OperationResult {
+                ++$readExecutions;
+
+                return new OperationResult(data: ['id' => 'node:1', 'call' => $readExecutions], target: 'node:1');
+            },
+        );
+
+        $failingReadOp = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.broken_read',
+                description: 'Failing read operation',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: false,
+            ),
+            handler: static function (): OperationResult {
+                throw new RuntimeException('storage read failed');
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$readOp, $failingReadOp]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: new InMemoryIdempotencyStore(),
+        );
+
+        $actor = $this->createActor('anonymous', ActorType::Human);
+
+        // 1. Successful read + replayed read with default auditReadOperations: false -> 0 audit records.
+        $first = $bus->execute(new OperationRequest(
+            operation: 'entity.get',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-read-1', idempotencyKey: 'read-idem-1'),
+        ));
+        $replayed = $bus->execute(new OperationRequest(
+            operation: 'entity.get',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-read-2', idempotencyKey: 'read-idem-1'),
+        ));
+
+        self::assertSame(1, $readExecutions);
+        self::assertSame($first, $replayed);
+        self::assertCount(0, $auditLogger->all());
+
+        // 2. Handler exception on read-only operation -> 1 failed audit record.
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'entity.broken_read',
+                input: [],
+                context: new ExecutionContext($actor, 'corr-read-fail'),
+            ));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException $e) {
+            self::assertSame('storage read failed', $e->getMessage());
+        }
+
+        self::assertCount(1, $auditLogger->all());
+        $failedRead = $auditLogger->last();
+        self::assertNotNull($failedRead);
+        self::assertFalse($failedRead->success);
+        self::assertSame('entity.broken_read', $failedRead->operation);
+        self::assertSame('execution', $failedRead->metadata['stage'] ?? null);
+
+        // 3. AuthorizationException on read-only operation -> still emits failed audit record.
+        $deniedAuditLogger = new InMemoryAuditLogger();
+        $denyingBus = new OperationBus(
+            registry: new OperationRegistry([$readOp]),
+            policyEnforcer: new readonly class implements PolicyEnforcerInterface {
+                public function assertAllowed(ActorInterface $actor, string $operation, array $requiredPermissions, array $context = []): void
+                {
+                    throw AuthorizationException::denied($actor->id(), $operation, $requiredPermissions);
+                }
+            },
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $deniedAuditLogger,
+        );
+
+        try {
+            $denyingBus->execute(new OperationRequest(
+                operation: 'entity.get',
+                input: [],
+                context: new ExecutionContext($actor, 'corr-read-denied'),
+            ));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException) {
+        }
+
+        self::assertCount(1, $deniedAuditLogger->all());
+        $deniedRecord = $deniedAuditLogger->last();
+        self::assertNotNull($deniedRecord);
+        self::assertFalse($deniedRecord->success);
+        self::assertSame('entity.get', $deniedRecord->operation);
+        self::assertSame('authorization', $deniedRecord->metadata['stage'] ?? null);
+    }
+
+    public function testAuditReadOperationsTrueAuditsSuccessfulAndReplayedReadOnlyExecutions(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $readOp = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.list',
+                description: 'List entities',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: false,
+            ),
+            handler: static fn(): OperationResult => new OperationResult(data: ['items' => []]),
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$readOp]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: new InMemoryIdempotencyStore(),
+            auditReadOperations: true,
+        );
+
+        $actor = $this->createActor('user:compliance');
+
+        $bus->execute(new OperationRequest(
+            operation: 'entity.list',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-opt-in-1', idempotencyKey: 'list-key'),
+        ));
+        $bus->execute(new OperationRequest(
+            operation: 'entity.list',
+            input: [],
+            context: new ExecutionContext($actor, 'corr-opt-in-2', idempotencyKey: 'list-key'),
+        ));
+
+        $records = $auditLogger->all();
+        self::assertCount(2, $records);
+        self::assertTrue($records[0]->success);
+        self::assertSame('entity.list', $records[0]->operation);
+        self::assertSame(['replayed' => false, 'idempotency_key' => 'list-key'], $records[0]->metadata);
+        self::assertTrue($records[1]->success);
+        self::assertSame('entity.list', $records[1]->operation);
+        self::assertSame(['replayed' => true, 'idempotency_key' => 'list-key'], $records[1]->metadata);
+    }
+
+    public function testMutatingOperationsAlwaysEmitAuditRecordsAcrossAllOutcomesWithDefaultSetting(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+
+        $writeOp = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.update',
+                description: 'Update entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                requiredPermissions: ['entity.update'],
+                mutatesState: true,
+                supportsDryRun: true,
+            ),
+            handler: static function (array $input, ExecutionContext $ctx): OperationResult {
+                if (($input['fail'] ?? false) === true) {
+                    throw new RuntimeException('write failed');
+                }
+
+                return new OperationResult(data: ['ok' => true], dryRun: $ctx->dryRun, target: 'node:1');
+            },
+        );
+
+        $policy = new class implements PolicyEnforcerInterface {
+            public bool $denyNext = false;
+
+            public function assertAllowed(ActorInterface $actor, string $operation, array $requiredPermissions, array $context = []): void
+            {
+                if ($this->denyNext) {
+                    throw AuthorizationException::denied($actor->id(), $operation, $requiredPermissions);
+                }
+            }
+        };
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$writeOp]),
+            policyEnforcer: $policy,
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: new InMemoryIdempotencyStore(),
+        );
+
+        $actor = $this->createActor('user:editor');
+
+        // 1. Live mutation
+        $bus->execute(new OperationRequest('entity.update', [], new ExecutionContext($actor, 'c-live', idempotencyKey: 'k-mut')));
+        // 2. Replayed mutation
+        $bus->execute(new OperationRequest('entity.update', [], new ExecutionContext($actor, 'c-replay', idempotencyKey: 'k-mut')));
+        // 3. Dry-run mutation
+        $bus->execute(new OperationRequest('entity.update', [], new ExecutionContext($actor, 'c-dry', dryRun: true)));
+        // 4. Denied mutation
+        $policy->denyNext = true;
+
+        try {
+            $bus->execute(new OperationRequest('entity.update', [], new ExecutionContext($actor, 'c-denied')));
+            self::fail('Expected AuthorizationException.');
+        } catch (AuthorizationException) {
+        }
+
+        $policy->denyNext = false;
+        // 5. Failed mutation
+        try {
+            $bus->execute(new OperationRequest('entity.update', ['fail' => true], new ExecutionContext($actor, 'c-fail')));
+            self::fail('Expected RuntimeException.');
+        } catch (RuntimeException) {
+        }
+
+        $records = $auditLogger->all();
+        self::assertCount(5, $records);
+        self::assertTrue($records[0]->success);
+        self::assertFalse($records[0]->dryRun);
+        self::assertSame(['replayed' => false, 'idempotency_key' => 'k-mut'], $records[0]->metadata);
+        self::assertTrue($records[1]->success);
+        self::assertSame(['replayed' => true, 'idempotency_key' => 'k-mut'], $records[1]->metadata);
+        self::assertTrue($records[2]->success);
+        self::assertTrue($records[2]->dryRun);
+        self::assertFalse($records[3]->success);
+        self::assertSame('authorization', $records[3]->metadata['stage']);
+        self::assertFalse($records[4]->success);
+        self::assertSame('execution', $records[4]->metadata['stage']);
     }
 
     /**
