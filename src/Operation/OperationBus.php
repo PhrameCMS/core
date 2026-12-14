@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PhrameCms\Core\Operation;
 
+use JsonException;
 use PhrameCms\Core\Audit\AuditRecord;
 use PhrameCms\Core\Clock\SystemClock;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
@@ -14,12 +15,14 @@ use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\IdempotencyConflictException;
 use PhrameCms\Core\Exception\OperationNotFoundException;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Schema\ValidationError;
 use PhrameCms\Core\Schema\ValidationResult;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
+use stdClass;
 use Throwable;
 
 final readonly class OperationBus
@@ -43,7 +46,7 @@ final readonly class OperationBus
      * 2. Enforce policy via PolicyEnforcerInterface
      * 3. Reject dryRun: true if !$metadata->supportsDryRun
      * 4. Validate input against inputSchema via SchemaValidatorInterface
-     * 5. Check IdempotencyStoreInterface (live requests with idempotencyKey only)
+     * 5. Check IdempotencyStoreInterface (live requests with idempotencyKey and supportsIdempotencyReplay only)
      * 6. Execute operation handler
      * 7. Store idempotent result if applicable
      * 8. Emit AuditRecord via AuditLoggerInterface
@@ -51,6 +54,7 @@ final readonly class OperationBus
      * @throws OperationNotFoundException
      * @throws AuthorizationException
      * @throws ValidationException
+     * @throws IdempotencyConflictException
      * @throws Throwable
      */
     public function execute(OperationRequest $request): OperationResult
@@ -163,15 +167,29 @@ final readonly class OperationBus
             throw ValidationException::fromResult($validationResult);
         }
 
-        // 5. Check IdempotencyStoreInterface if idempotencyKey !== null and !dryRun
-        $idempotencyKey = !$context->dryRun ? $context->idempotencyKey : null;
+        // 5. Check IdempotencyStoreInterface if idempotencyKey !== null, !dryRun, and supportsIdempotencyReplay
+        $idempotencyKey = !$context->dryRun && $metadata->supportsIdempotencyReplay
+            ? $context->idempotencyKey
+            : null;
+        $inputHash = null;
 
         if ($idempotencyKey !== null) {
-            $cached = $this->idempotencyStore->get(
-                $context->actor->id(),
-                $metadata->name,
-                $idempotencyKey,
-            );
+            $inputHash = self::hashInput($request->input);
+            try {
+                $cached = $this->idempotencyStore->get(
+                    $context->actor->id(),
+                    $metadata->name,
+                    $idempotencyKey,
+                    $inputHash,
+                );
+            } catch (IdempotencyConflictException $e) {
+                $this->coreLogger()?->debug('Operation "{operation}" rejected due to idempotency key input mismatch.', [
+                    'operation' => $metadata->name,
+                    'idempotency_key' => $idempotencyKey,
+                ]);
+
+                throw $e;
+            }
 
             if ($cached !== null) {
                 $this->coreLogger()?->debug('Operation "{operation}" replayed from idempotency store.', [
@@ -234,6 +252,7 @@ final readonly class OperationBus
                 $metadata->name,
                 $idempotencyKey,
                 $result,
+                $inputHash,
             );
         }
 
@@ -295,5 +314,57 @@ final readonly class OperationBus
         $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
 
         return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+    }
+
+    /**
+     * Computes a deterministic SHA-256 hash of a canonicalized operation input payload.
+     *
+     * Associative keys are recursively sorted (order-independent), while list order and
+     * scalar types (including `1` vs `1.0` vs `'1'`) are preserved.
+     *
+     * @param array<string, mixed> $input
+     *
+     * @throws ValidationException When the input payload cannot be JSON-encoded
+     */
+    private static function hashInput(array $input): string
+    {
+        $canonical = self::canonicalizeValue($input);
+
+        try {
+            $encoded = json_encode($canonical, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        } catch (JsonException $e) {
+            throw new ValidationException(
+                message: 'Operation input cannot be serialized for idempotency hashing.',
+                previous: $e,
+            );
+        }
+
+        return hash('sha256', $encoded);
+    }
+
+    private static function canonicalizeValue(mixed $value): mixed
+    {
+        if ($value instanceof stdClass) {
+            $value = get_object_vars($value);
+            $forceObject = true;
+        } elseif (!is_array($value)) {
+            return $value;
+        } else {
+            $forceObject = false;
+        }
+
+        if (!$forceObject && array_is_list($value)) {
+            return array_map(self::canonicalizeValue(...), $value);
+        }
+
+        ksort($value, SORT_STRING);
+
+        $normalized = [];
+
+        foreach ($value as $key => $item) {
+            $normalized[$key] = self::canonicalizeValue($item);
+        }
+
+        return (object) $normalized;
     }
 }

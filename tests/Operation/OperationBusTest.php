@@ -17,6 +17,7 @@ use PhrameCms\Core\Contract\OperationInterface;
 use PhrameCms\Core\Contract\PolicyEnforcerInterface;
 use PhrameCms\Core\Contract\SchemaValidatorInterface;
 use PhrameCms\Core\Exception\AuthorizationException;
+use PhrameCms\Core\Exception\IdempotencyConflictException;
 use PhrameCms\Core\Exception\OperationNotFoundException;
 use PhrameCms\Core\Exception\ValidationException;
 use PhrameCms\Core\Logging\AmbientLogContextStore;
@@ -38,6 +39,7 @@ use Psr\Log\AbstractLogger;
 use Psr\Log\LoggerInterface;
 use Psr\Log\LogLevel;
 use RuntimeException;
+use stdClass;
 
 final class OperationBusTest extends TestCase
 {
@@ -203,17 +205,22 @@ final class OperationBusTest extends TestCase
                 $this->inner = new InMemoryIdempotencyStore();
             }
 
-            public function get(string $actorId, string $operation, string $key): ?OperationResult
+            public function get(string $actorId, string $operation, string $key, ?string $inputHash = null): ?OperationResult
             {
                 ($this->recordStep)('5:idempotency.get');
 
-                return $this->inner->get($actorId, $operation, $key);
+                return $this->inner->get($actorId, $operation, $key, $inputHash);
             }
 
-            public function put(string $actorId, string $operation, string $key, OperationResult $result): void
-            {
+            public function put(
+                string $actorId,
+                string $operation,
+                string $key,
+                OperationResult $result,
+                ?string $inputHash = null,
+            ): void {
                 ($this->recordStep)('7:idempotency.put');
-                $this->inner->put($actorId, $operation, $key, $result);
+                $this->inner->put($actorId, $operation, $key, $result, $inputHash);
             }
         };
 
@@ -1381,5 +1388,324 @@ final class OperationBusTest extends TestCase
             self::fail('Expected RuntimeException.');
         } catch (RuntimeException) {
         }
+    }
+
+    public function testIdempotencyReplaysIdenticalCanonicalInputRegardlessOfAssociativeKeyOrder(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $idempotencyStore = new InMemoryIdempotencyStore();
+        $invocations = 0;
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.create',
+                description: 'Create entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: true,
+            ),
+            handler: static function (array $input) use (&$invocations): OperationResult {
+                ++$invocations;
+
+                return new OperationResult(data: ['call' => $invocations, 'input' => $input], target: 'node:' . $invocations);
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: $idempotencyStore,
+        );
+
+        $actor = $this->createActor('agent:writer', ActorType::Agent);
+
+        $first = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: [
+                'b' => 2,
+                'a' => 1,
+                'meta' => ['z' => true, 'y' => null, 'x' => ['k2' => 'v2', 'k1' => 'v1']],
+                'items' => [
+                    ['second' => 'b', 'first' => 'a'],
+                    ['count' => 1],
+                ],
+            ],
+            context: new ExecutionContext($actor, 'corr-1', idempotencyKey: 'canon-key'),
+        ));
+
+        // Same canonical payload with reordered associative keys (top-level, nested, and inside list items) + stdClass object.
+        $nestedObj = new stdClass();
+        $nestedObj->k1 = 'v1';
+        $nestedObj->k2 = 'v2';
+
+        $replayed = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: [
+                'items' => [
+                    ['first' => 'a', 'second' => 'b'],
+                    ['count' => 1],
+                ],
+                'a' => 1,
+                'meta' => ['x' => $nestedObj, 'y' => null, 'z' => true],
+                'b' => 2,
+            ],
+            context: new ExecutionContext($actor, 'corr-2', idempotencyKey: 'canon-key'),
+        ));
+
+        self::assertSame(1, $invocations);
+        self::assertSame($first, $replayed);
+
+        $records = $auditLogger->all();
+        self::assertCount(2, $records);
+        self::assertFalse($records[0]->metadata['replayed']);
+        self::assertTrue($records[1]->metadata['replayed']);
+    }
+
+    public function testIdempotencyRejectsMismatchedInputWithoutExecutingHandlerOrOverwritingStoredResult(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $idempotencyStore = new InMemoryIdempotencyStore();
+        $recordingLogger = new class extends AbstractLogger {
+            /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
+            public array $records = [];
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->records[] = ['level' => $level, 'message' => (string) $message, 'context' => $context];
+            }
+        };
+        $loggerFactory = new readonly class ($recordingLogger) implements LoggerChannelFactoryInterface {
+            public function __construct(private LoggerInterface $logger) {}
+
+            public function channel(string $channel): LoggerInterface
+            {
+                return $this->logger;
+            }
+        };
+
+        $invocations = 0;
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.create',
+                description: 'Create entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: true,
+            ),
+            handler: static function (array $input) use (&$invocations): OperationResult {
+                ++$invocations;
+
+                return new OperationResult(data: ['call' => $invocations, 'title' => $input['title'] ?? null]);
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: $idempotencyStore,
+            loggerFactory: $loggerFactory,
+        );
+
+        $actor = $this->createActor('agent:writer', ActorType::Agent);
+        $originalInput = [
+            'title' => 'Original',
+            'tags' => ['alpha', 'beta'],
+            'count' => 1,
+            'empty' => [],
+        ];
+
+        $first = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: $originalInput,
+            context: new ExecutionContext($actor, 'corr-orig', idempotencyKey: 'idem-conflict'),
+        ));
+
+        self::assertSame(1, $invocations);
+
+        $conflictingPayloads = [
+            'different scalar value' => ['title' => 'Changed', 'tags' => ['alpha', 'beta'], 'count' => 1, 'empty' => []],
+            'different list order' => ['title' => 'Original', 'tags' => ['beta', 'alpha'], 'count' => 1, 'empty' => []],
+            'float vs int' => ['title' => 'Original', 'tags' => ['alpha', 'beta'], 'count' => 1.0, 'empty' => []],
+            'string vs int' => ['title' => 'Original', 'tags' => ['alpha', 'beta'], 'count' => '1', 'empty' => []],
+            'empty object vs empty list' => ['title' => 'Original', 'tags' => ['alpha', 'beta'], 'count' => 1, 'empty' => new stdClass()],
+            'out-of-order int map vs list' => ['title' => 'Original', 'tags' => [1 => 'beta', 0 => 'alpha'], 'count' => 1, 'empty' => []],
+        ];
+
+        foreach ($conflictingPayloads as $label => $badInput) {
+            try {
+                $bus->execute(new OperationRequest(
+                    operation: 'entity.create',
+                    input: $badInput,
+                    context: new ExecutionContext($actor, 'corr-bad-' . $label, idempotencyKey: 'idem-conflict'),
+                ));
+                self::fail('Expected IdempotencyConflictException for case: ' . $label);
+            } catch (IdempotencyConflictException $e) {
+                self::assertSame('entity.create', $e->operation());
+                self::assertSame('idem-conflict', $e->idempotencyKey());
+                self::assertSame('idempotencyKey', $e->errors()[0]->keyword);
+            }
+        }
+
+        // Handler was never called again during any conflicting replay attempt.
+        self::assertSame(1, $invocations);
+
+        // Conflicts logged at debug (never error).
+        self::assertCount(count($conflictingPayloads), $recordingLogger->records);
+
+        foreach ($recordingLogger->records as $logRecord) {
+            self::assertSame(LogLevel::DEBUG, $logRecord['level']);
+            self::assertSame('Operation "{operation}" rejected due to idempotency key input mismatch.', $logRecord['message']);
+            self::assertSame([
+                'operation' => 'entity.create',
+                'idempotency_key' => 'idem-conflict',
+            ], $logRecord['context']);
+        }
+
+        // Original cached result was not overwritten and still replays cleanly for the original input.
+        $replayed = $bus->execute(new OperationRequest(
+            operation: 'entity.create',
+            input: $originalInput,
+            context: new ExecutionContext($actor, 'corr-replay', idempotencyKey: 'idem-conflict'),
+        ));
+
+        self::assertSame(1, $invocations);
+        self::assertSame($first, $replayed);
+    }
+
+    public function testIdempotencyRejectsNonJsonSerializableInputBeforeCallingStoreOrHandler(): void
+    {
+        $handlerCalled = false;
+
+        $spyStore = new class implements IdempotencyStoreInterface {
+            public bool $called = false;
+
+            public function get(string $actorId, string $operation, string $key, ?string $inputHash = null): ?OperationResult
+            {
+                $this->called = true;
+
+                return null;
+            }
+
+            public function put(
+                string $actorId,
+                string $operation,
+                string $key,
+                OperationResult $result,
+                ?string $inputHash = null,
+            ): void {
+                $this->called = true;
+            }
+        };
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'entity.create',
+                description: 'Create entity',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: true,
+            ),
+            handler: static function () use (&$handlerCalled): OperationResult {
+                $handlerCalled = true;
+
+                return new OperationResult();
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: new InMemoryAuditLogger(),
+            idempotencyStore: $spyStore,
+        );
+
+        try {
+            $bus->execute(new OperationRequest(
+                operation: 'entity.create',
+                input: ['invalid' => NAN],
+                context: new ExecutionContext($this->createActor('user:1'), 'corr-nan', idempotencyKey: 'key-nan'),
+            ));
+            self::fail('Expected ValidationException for NAN input.');
+        } catch (ValidationException $e) {
+            self::assertStringContainsString('idempotency hashing', $e->getMessage());
+        }
+
+        self::assertFalse($spyStore->called);
+        self::assertFalse($handlerCalled);
+    }
+
+    public function testSupportsIdempotencyReplayFalseNeverInvokesIdempotencyStore(): void
+    {
+        $auditLogger = new InMemoryAuditLogger();
+        $invocations = 0;
+
+        $forbiddingStore = new readonly class implements IdempotencyStoreInterface {
+            public function get(string $actorId, string $operation, string $key, ?string $inputHash = null): ?OperationResult
+            {
+                throw new RuntimeException('IdempotencyStoreInterface::get() must not be called when supportsIdempotencyReplay is false.');
+            }
+
+            public function put(
+                string $actorId,
+                string $operation,
+                string $key,
+                OperationResult $result,
+                ?string $inputHash = null,
+            ): void {
+                throw new RuntimeException('IdempotencyStoreInterface::put() must not be called when supportsIdempotencyReplay is false.');
+            }
+        };
+
+        $operation = $this->createOperation(
+            metadata: new OperationMetadata(
+                name: 'agent_token.create',
+                description: 'Create one-time plaintext token',
+                inputSchema: ['type' => 'object'],
+                outputSchema: ['type' => 'object'],
+                mutatesState: true,
+                supportsProposals: false,
+                supportsIdempotencyReplay: false,
+            ),
+            handler: static function () use (&$invocations): OperationResult {
+                ++$invocations;
+
+                return new OperationResult(data: ['token' => 'secret-' . $invocations]);
+            },
+        );
+
+        $bus = new OperationBus(
+            registry: new OperationRegistry([$operation]),
+            policyEnforcer: new AllowAllPolicyEnforcer(),
+            schemaValidator: new JsonSchemaValidator(),
+            auditLogger: $auditLogger,
+            idempotencyStore: $forbiddingStore,
+        );
+
+        $actor = $this->createActor('user:admin');
+
+        $first = $bus->execute(new OperationRequest(
+            operation: 'agent_token.create',
+            input: ['name' => 'ci'],
+            context: new ExecutionContext($actor, 'corr-1', idempotencyKey: 'token-key'),
+        ));
+
+        $second = $bus->execute(new OperationRequest(
+            operation: 'agent_token.create',
+            input: ['name' => 'ci'],
+            context: new ExecutionContext($actor, 'corr-2', idempotencyKey: 'token-key'),
+        ));
+
+        self::assertSame(2, $invocations);
+        self::assertSame(['token' => 'secret-1'], $first->data);
+        self::assertSame(['token' => 'secret-2'], $second->data);
+        self::assertCount(2, $auditLogger->all());
+        self::assertFalse($auditLogger->all()[0]->metadata['replayed']);
+        self::assertFalse($auditLogger->all()[1]->metadata['replayed']);
     }
 }
