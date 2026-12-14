@@ -344,6 +344,7 @@ final class KernelTest extends TestCase
                         'properties' => ['message' => ['type' => 'string']],
                     ],
                     outputSchema: ['type' => 'object'],
+                    mutatesState: true,
                 );
             }
 
@@ -1314,6 +1315,96 @@ final class KernelTest extends TestCase
         self::assertSame('b:altered-by-a', $container->get('svc.b'));
         self::assertSame('created-in-alter', $container->get('fallback.only'));
         self::assertSame(['b:altered-by-a'], $container->tagged('demo.tag'));
+    }
+
+    public function testKernelAuditReadOperationsSettingControlsReadOperationAuditing(): void
+    {
+        $readOp = new readonly class implements OperationInterface {
+            public function metadata(): OperationMetadata
+            {
+                return new OperationMetadata(
+                    name: 'demo.read',
+                    description: 'Read-only operation',
+                    inputSchema: ['type' => 'object'],
+                    outputSchema: ['type' => 'object'],
+                    mutatesState: false,
+                );
+            }
+
+            public function execute(array $input, ExecutionContext $context): OperationResult
+            {
+                return new OperationResult(data: ['ok' => true]);
+            }
+        };
+
+        $actor = new readonly class implements ActorInterface {
+            public function id(): string
+            {
+                return 'user:1';
+            }
+
+            public function type(): ActorType
+            {
+                return ActorType::Human;
+            }
+
+            public function scopes(): array
+            {
+                return [];
+            }
+
+            public function onBehalfOf(): ?string
+            {
+                return null;
+            }
+
+            public function sessionId(): ?string
+            {
+                return null;
+            }
+        };
+
+        // Default kernel (auditReadOperations: false) skips auditing successful read-only operations.
+        $defaultAudit = new InMemoryAuditLogger();
+        $defaultKernel = new Kernel([
+            new RecordingModule(
+                name: 'read-demo',
+                onRegister: static function (ContainerBuilderInterface $builder) use ($readOp, $defaultAudit): void {
+                    $builder->singleton('op.demo.read', static fn(): OperationInterface => $readOp, [OperationRegistry::OPERATION_TAG]);
+                    $builder->singleton(AuditLoggerInterface::class, static fn(): AuditLoggerInterface => $defaultAudit);
+                    $builder->singleton(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
+                },
+            ),
+        ]);
+        $defaultKernel->boot();
+
+        $defaultBus = $defaultKernel->container()->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $defaultBus);
+        $defaultBus->execute(new OperationRequest('demo.read', [], new ExecutionContext($actor, 'corr-default')));
+        self::assertCount(0, $defaultAudit->all());
+
+        // Opt-in kernel (auditReadOperations: true) audits successful read-only operations.
+        $optInAudit = new InMemoryAuditLogger();
+        $optInKernel = new Kernel(
+            modules: [
+                new RecordingModule(
+                    name: 'read-demo',
+                    onRegister: static function (ContainerBuilderInterface $builder) use ($readOp, $optInAudit): void {
+                        $builder->singleton('op.demo.read', static fn(): OperationInterface => $readOp, [OperationRegistry::OPERATION_TAG]);
+                        $builder->singleton(AuditLoggerInterface::class, static fn(): AuditLoggerInterface => $optInAudit);
+                        $builder->singleton(PolicyEnforcerInterface::class, AllowAllPolicyEnforcer::class);
+                    },
+                ),
+            ],
+            auditReadOperations: true,
+        );
+        $optInKernel->boot();
+
+        $optInBus = $optInKernel->container()->get(OperationBus::class);
+        self::assertInstanceOf(OperationBus::class, $optInBus);
+        $optInBus->execute(new OperationRequest('demo.read', [], new ExecutionContext($actor, 'corr-optin')));
+        self::assertCount(1, $optInAudit->all());
+        self::assertSame('demo.read', $optInAudit->last()?->operation);
     }
 
     /**

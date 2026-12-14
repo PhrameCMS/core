@@ -50,13 +50,17 @@ final class Kernel
 
     /**
      * @param iterable<ModuleInterface> $modules
+     * @param bool $auditReadOperations Whether `OperationBus` should emit `AuditRecord` entries for successful
+     *                                  read-only (`mutatesState: false`) operations. Defaults to `false`.
      *
      * @throws CoreException If a module name is empty or duplicated
      * @throws MissingDependencyException If a module declares a missing dependency
      * @throws CircularDependencyException If a circular module dependency is detected
      */
-    public function __construct(iterable $modules = [])
-    {
+    public function __construct(
+        iterable $modules = [],
+        private readonly bool $auditReadOperations = false,
+    ) {
         $this->modules = (new ModuleResolver())->resolve($modules);
     }
 
@@ -182,6 +186,8 @@ final class Kernel
                 priority: $fallbackPriority,
             );
 
+            $auditReadOperations = $this->auditReadOperations;
+
             $builder->singleton(
                 OperationBus::class,
                 static fn(TaggedContainerInterface $container): OperationBus => new OperationBus(
@@ -193,6 +199,7 @@ final class Kernel
                     clock: $container->getTyped(ClockInterface::class, ClockInterface::class),
                     loggerFactory: $container->getTyped(LoggerChannelFactoryInterface::class, LoggerChannelFactoryInterface::class),
                     logContext: $container->getTyped(LogContextStoreInterface::class, LogContextStoreInterface::class),
+                    auditReadOperations: $auditReadOperations,
                 ),
                 priority: $fallbackPriority,
             );
