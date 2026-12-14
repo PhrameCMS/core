@@ -6,6 +6,7 @@ namespace PhrameCms\Core\Tests\Contract;
 
 use PhrameCms\Core\Contract\ActorInterface;
 use PhrameCms\Core\Contract\AuditLoggerInterface;
+use PhrameCms\Core\Contract\ClientErrorExceptionInterface;
 use PhrameCms\Core\Contract\ContainerAlterModuleInterface;
 use PhrameCms\Core\Contract\ContainerBuilderInterface;
 use PhrameCms\Core\Contract\DisplayableInterface;
@@ -22,6 +23,7 @@ use PhrameCms\Core\Contract\TaggedContainerInterface;
 use PHPUnit\Framework\TestCase;
 use Psr\Container\ContainerInterface;
 use ReflectionClass;
+use Throwable;
 
 final class ContractsTest extends TestCase
 {
@@ -38,6 +40,7 @@ final class ContractsTest extends TestCase
             PolicyEnforcerInterface::class,
             OperationVisibilityEnforcerInterface::class,
             AuditLoggerInterface::class,
+            ClientErrorExceptionInterface::class,
             OperationInterface::class,
             SchemaValidatorInterface::class,
             IdempotencyStoreInterface::class,
@@ -84,5 +87,13 @@ final class ContractsTest extends TestCase
         self::assertSame(-1000, ContainerBuilderInterface::PRIORITY_FALLBACK);
         self::assertSame(0, ContainerBuilderInterface::PRIORITY_DEFAULT);
         self::assertSame(100, ContainerBuilderInterface::PRIORITY_OVERRIDE);
+    }
+
+    public function testClientErrorExceptionInterfaceExtendsThrowable(): void
+    {
+        $reflection = new ReflectionClass(ClientErrorExceptionInterface::class);
+
+        self::assertTrue($reflection->isSubclassOf(Throwable::class));
+        self::assertTrue($reflection->hasMethod('errorCategory'));
     }
 }
